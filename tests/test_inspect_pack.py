@@ -128,12 +128,27 @@ class TestPacks(unittest.TestCase):
 
             report = run()
             self.assertEqual((report["routers"], report["headers"]), (40, 2))
-            self.assertEqual(report["payload_bytes"], dict(routed=1_400, draft=6, other=120))
+            self.assertEqual(report["payload_bytes"], dict(routed=1_400, draft=6, engram=0, other=120))
             self.assertEqual(report["top_six_bytes"], {"min": 1_080, "max": 1_320})
             self.assertNotIn("uniform_layers", report)
             result["missing"] = ["shard"]
             with self.assertRaisesRegex(ValueError, "complete index"):
                 run()
+
+    def test_engram_counts_only_lookup_weights_and_scales(self):
+        totals = dict(engram=0, draft=0, other=0)
+        header = {
+            "layers.1.engram.embed.weight": dict(data_offsets=[0, 32]),
+            "layers.1.engram.embed.scale": dict(data_offsets=[32, 33]),
+            "layers.1.engram.q_weight": dict(data_offsets=[33, 35]),
+            "layers.14.engram.embed.weight": dict(data_offsets=[35, 99]),
+            "layers.14.engram.embed.scale": dict(data_offsets=[99, 101]),
+            "layers.14.engram.wkv.weight": dict(data_offsets=[101, 111]),
+            "layers.14.engram.wkv.scale": dict(data_offsets=[111, 113]),
+            "mtp.0.embed.weight": dict(data_offsets=[113, 116]),
+        }
+        packs.count_payload(header, totals, {}, {})
+        self.assertEqual(totals, dict(engram=99, draft=3, other=14))
 
     def test_top_six_checks_each_layer(self):
         sizes = {(layer, slot): 11 for layer in range(40) for slot in range(8)}

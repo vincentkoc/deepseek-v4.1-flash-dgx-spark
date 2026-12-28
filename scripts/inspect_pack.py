@@ -149,6 +149,9 @@ def count_payload(header, totals, widths, by_expert):
                 (down if projection == "w2" else gate_up).append(shape[2])
         elif name.startswith("mtp."):
             group = "draft"
+        elif name.startswith("layers.") and name.endswith((".engram.embed.weight", ".engram.embed.scale")):
+            # Native shards put small projections alongside the two large lookup tables.
+            group = "engram"
         else:
             group = "other"
         totals[group] += end - start
@@ -226,7 +229,7 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
     if headers:
         shards = {path: [] for path in sorted(set(weights.values()))}
         require(0 < len(shards) <= 128 and not result["missing"], "need a complete index with at most 128 shards")
-        result["payload_bytes"] = {"routed": 0, "draft": 0, "other": 0}
+        result["payload_bytes"] = {"routed": 0, "draft": 0, "engram": 0, "other": 0}
     if routers or headers:
         for layer in range(40):
             path = weights[f"layers.{layer}.ffn.gate.weight"]
