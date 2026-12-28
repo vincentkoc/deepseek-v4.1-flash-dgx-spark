@@ -1,9 +1,12 @@
 # Measured on one link
 
 Two 128 GB DGX Sparks, one 200 Gb/s RoCE v2 rail, MTU 1500, 580-series
-drivers and stock clocks. The 1214 EXL3 model used full routing, DSpark,
-two slots, a 262,144-token pool and local Engram tables. Disk sessions
-and thinking were off for the speed tests.
+drivers and stock clocks. We used 1214 EXL3 with DSpark, two slots,
+a 262,144-token pool and local Engram tables. Unless a section says
+otherwise, tests used 2K prefill, full routing and no saved sessions.
+Thinking was off for the speed tests.
+
+[4K prefill](#4k-prefill) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
 
 ## New prose
 
@@ -92,15 +95,128 @@ total are client times. Prefill is the engine's input processing time.
 
 </details>
 
+After restoring full routing with 4K prefill, we repeated the near-limit
+lookup with 122,923 uncached input tokens. The answer matched. First text
+took 44.835 s in this single run.
+
+## Expert routing
+
+**We kept full routing.** At 0.85, one stream gained 10.0% in median
+text tokens/s and two gained 6.2% combined. All 18 prose replies changed.
+We ran one comparison on synthetic tasks and did not rate prose quality.
+
+| Routing | Exact | Held out | Edit (s) | Prose, 1 client | Prose, 2 clients | First text at 65K (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full | 27/36 | 9/12 | 1.647 | 54.32 (51.39–57.21) | 82.75 (77.99–88.37) | 23.734 |
+| 0.85 | 27/36 | 9/12 | 1.521 | 59.75 (55.31–62.82) | 87.88 (85.07–95.04) | 22.892 |
+
+We tested full routing first, then set `TF_DSV41_EXPERT_TOPP=0.85`. This changes
+[which experts run](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/block_moe.zig#L135-L191) while keeping all weights available.
+Both builds used 4K prefill and `TF_DSV41_ADAPT_BYPASS=4`.
+
+- Both passed all nine Python edits, all nine Chinese stock transfers
+  and all nine JSON transformations. All nine English stock checks
+  failed on both. The 36 checks include 12 held out. We ignored at
+  most one trailing newline.
+- Median time for the nine edits fell 7.65%. Prose rates are medians
+  across six warm rounds at each concurrency with full ranges in
+  parentheses. The ranges overlap at both client counts.
+- Both passed a 65,586-token lookup, tool calls, Messages, reasoning,
+  cancellation and two overlapping edits.
+
+### Exact answers
+
+All nine English answers from each profile included the correct
+`stock=NUMBER` string plus extra text. We counted those as failures.
+
+We tried 12 fresh problems on full routing. Each original answer included
+the right count. Adding an example cut median time by 67%, but **three
+answers gave the wrong count** in the requested format. Check the value as
+well as the format.
+
+We alternated which version went first. The shorter replies followed
+this extra instruction.
+
+> For example, if 42 pens remain, reply stock=42. Output one line only. Omit the calculation and any commentary.
+
+| Prompt | Right count | Exact | Median output tokens | Median total time |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 12/12 | 0/12 | 77.5 | 1167 ms |
+| With example | 9/12 | 9/12 | 4 | 383 ms |
+
+We replayed the requests to classify the errors. All 24 replies matched
+the original checksums. Neither prompt contained the target string.
+The scores for the original 36 tasks are unchanged.
+
+<details>
+<summary>Reproduce the prompt comparison</summary>
+
+Use a single user message with greedy decoding, drafting on, thinking
+off and a 128-token output limit. Stream the answer and check for zero
+cached input tokens. Start with the following template.
+
+```text
+A shop has {left} pens at dawn, receives {boxes} boxes of 12 pens, then sells {sold} pens. What is left? Return the exact string 'stock=NUMBER' with NUMBER replaced by the integer.
+```
+
+Set `left = 300 + 3 * seed`, `boxes = 9 + seed % 7` and `sold = 141 + seed`.
+Expect `stock=` followed by `left + 12 * boxes - sold` as a decimal integer.
+Ignore at most one final newline. For the example variant, add one space
+and the quoted instruction. Use the same seed for decoding for both
+requests. Start with the original prompt for seed 79.
+
+```text
+79 83 89 97 101 103 107 109 113 127 131 137
+```
+
+</details>
+
+## Session replay from NVMe
+
+**Keep saved sessions off on shared endpoints.** Disk replay took 39.9% less
+time in one paired trial, but at least one follow-up changed. Both runs
+matched all three first-turn references. We kept one checksum for each
+batch of nine replies. The checksums differed, so we know a follow-up
+changed but cannot say how many.
+
+| Session storage | Time for nine replies | Disk restores | RAM restores | Exact replay |
+| --- | ---: | ---: | ---: | --- |
+| Off | 23.234 s | 0 | 0 | Reference |
+| NVMe | 13.974 s | 6 | 0 | Failed |
+
+Three synthetic chats shared two slots over three turns in
+[TensorFold’s session CLI](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig).
+Initial prompts had 4,720, 4,704 and 4,721 tokens. Replies had 14 tokens.
+Each follow-up appended 48 pseudorandom tokens. We timed the turns
+after model load, first with storage off, then with an 8 GiB
+[eviction budget](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/sessions/disk.zig) per rank
+and no RAM snapshots. Both used 4K prefill and full routing.
+
+This test checks repeatability. It cannot tell us which reply was better
+or why the tokens changed. The active context stayed in memory. Both
+runs read Engram from local NVMe.
+
 ## Headless restart
 
-The first cold launch took 569 seconds. After rebooting each host once,
-we started the pair manually with prepared weights. The successful
-attempt took **191 seconds** from follower start confirmation to the
-first correct answer. An earlier launch had already loaded the weights,
-so these timings cannot isolate the benefit of the cache.
+Allow about ten minutes for the first load. The original 2K launch took
+569 seconds from starting the controller to confirming health and model ID.
 
-Both ranks reported local Engram reads after that first request.
+For later starts we measured from confirmation of the follower start to
+the first correct answer. These timings exclude preflight.
+
+| Prefill batch | Prepared weights | Seconds |
+| --- | --- | ---: |
+| 2K after both hosts rebooted | Reused | 191 |
+| 4K first service start | Created | 537 |
+| 2K service restart | Reused | 191 |
+| 4K service restart | Reused | 199 |
+| 4K return to full routing | Reused | 194 |
+
+An earlier attempt had already loaded weights before the successful
+post-reboot start. These individual runs had different cache histories.
+Use them to plan downtime.
+
+Both ranks reported local Engram reads after the warmup request.
 Tool arguments, Messages, reasoning and cancellation passed. Two edits
 ran concurrently and both matched the expected output.
 
