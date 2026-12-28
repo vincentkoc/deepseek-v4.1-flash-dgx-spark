@@ -41,6 +41,8 @@ En nuestros dos equipos, la primera carga tardó unos 9½ minutos. El controlado
 
 Espera a que aparezca `Ready. The leader serves http://127.0.0.1:8888/v1`. Tras detener el servicio o reiniciar los equipos, ejecuta únicamente `./start.sh` desde la misma copia del repositorio.
 
+Para entradas largas, ejecuta `./prepare.sh --prefill-4k` en el paso de preparación. Con [bloques de 4K](../tuning.md#long-prompts), la mediana del tiempo hasta recibir el primer texto bajó un **12,64 %** en entradas de 32K tokens.
+
 ## Enviar una solicitud
 
 Ejecuta lo siguiente en el nodo principal o [redirige el puerto](../setup.md#remote-clients) y ejecútalo en el controlador:

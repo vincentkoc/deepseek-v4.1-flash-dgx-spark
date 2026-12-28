@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-from rank_runtime import PROFILE
+from rank_runtime import PROFILE, PROFILE_4K
 from release import private, require, sha_file, snapshot, unpack
 from stage import manifest
 
@@ -37,7 +37,7 @@ def command(kind, flags):
     else:
         require(kind in ("aot", "assets") and isinstance(flags, dict), "engine flags required")
         raw = json.dumps(flags, sort_keys=True, separators=(",", ":")).encode()
-        require(hashlib.sha256(raw).hexdigest() == PROFILE, "profile differs from native runtime")
+        require(hashlib.sha256(raw).hexdigest() in (PROFILE, PROFILE_4K), "profile differs from native runtime")
         args.extend(["--tmpfs", "/opt/tensorfold:rw,exec,nosuid,nodev,size=1g,mode=1777",
                      "--tmpfs", "/assets:rw,nosuid,nodev,size=6g,mode=1777",
                      "--tmpfs", "/work:rw,exec,nosuid,nodev,size=16g,mode=1777"])

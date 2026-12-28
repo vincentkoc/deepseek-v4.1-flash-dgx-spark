@@ -62,17 +62,17 @@ class BuildTest(unittest.TestCase):
                 patch.object(node.engine_config, "render", return_value=flags), \
                 patch.object(node.rank_unit, "PROFILE", sha(json.dumps(flags, separators=(",", ":")).encode())), \
                 contextlib.redirect_stdout(io.StringIO()):
-            result = node.build()
+            result = node.build(False)
             self.assertEqual(set(result["releases"]), set(node.KINDS))
             for kind, item in result["releases"].items():
                 path = node.archive(kind, item)
                 self.assertEqual(path.stat().st_nlink, 1)
                 self.assertEqual(path.read_bytes(), kind.encode())
-            self.assertEqual(result, node.build())
+            self.assertEqual(result, node.build(False))
             docker.assert_called_once()
             os.link(path, self.root / "unowned")
             with self.assertRaisesRegex(ValueError, "invalid file"):
-                node.build()
+                node.build(False)
 
     def test_reproducible_and_exclusive(self):
         self.pack()

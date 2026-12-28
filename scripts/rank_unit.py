@@ -9,7 +9,7 @@ import socket
 HERE = Path(__file__).resolve().parent
 from check_rank import SPANS, ROWSIZE, assets
 from pack_tables import inventory
-from rank_runtime import PROFILE, weight_stamp
+from rank_runtime import PROFILE, PROFILE_4K, check_assets, weight_stamp
 from release import private, require, sha_file
 from stage import manifest, run as stage_files
 
@@ -22,7 +22,7 @@ def validate(plan):
     require(re.fullmatch("[a-z][a-z0-9-]{0,62}", plan["host"]), "host")
     require(re.fullmatch("[0-9a-f]{64}", plan["seal"]), "link identity")
     require(hashlib.sha256(json.dumps(plan["flags"], sort_keys=True, separators=(",", ":")).encode()
-                           ).hexdigest() == PROFILE, "unqualified profile")
+                           ).hexdigest() in (PROFILE, PROFILE_4K), "unqualified profile")
     interface, device, gid = plan["network"]
     require(all(re.fullmatch("[a-zA-Z0-9_.-]{1,15}", name) for name in (device, interface))
             and type(gid) is int and 0 < gid <= 255, "network")
@@ -148,7 +148,9 @@ def prepare_local(root, plan, expected):
     require(inventory(root / table, rank) == expected and packed == weight_stamp(root / table, expected),
             "packed rows changed")
     entry = plan["releases"]["assets"]
-    report = assets(root / "runtime" / ("assets-" + entry["sha256"]), 131072, raw)
+    directory = root / "runtime" / ("assets-" + entry["sha256"])
+    check_assets(directory, plan["flags"])
+    report = assets(directory, 131072, raw)
     plan["inputs"] = {"model": {"files": files, "stamp": before}, table: {"files": expected, "stamp": packed}}
     payload = render(plan)
     return payload, report

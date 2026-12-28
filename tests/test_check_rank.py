@@ -61,6 +61,19 @@ class RankTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected cubin"):
             c.assets(self.assets, self.context, self.lock)
 
+    def test_4k_compile_counts(self):
+        self.write_assets()
+        (self.assets / "prefill-4k").write_text("a" * 64 + "\n")
+        for i in (0, 1):
+            (self.assets / f"compile-r{i}.json").write_text(json.dumps(
+                dict(needs=1, compiled=1 - i, had=i, failed=[])))
+        c.assets(self.assets, self.context, self.lock)
+        for compiled, had in [(0, 0), (1, 0), (False, 1)]:
+            (self.assets / "compile-r1.json").write_text(json.dumps(
+                dict(needs=1, compiled=compiled, had=had, failed=[])))
+            with self.assertRaisesRegex(ValueError, "incomplete compilation"):
+                c.assets(self.assets, self.context, self.lock)
+
     def write_tables(self, rank):
         folder = self.root / str(rank)
         folder.mkdir()

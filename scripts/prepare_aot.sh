@@ -41,13 +41,29 @@ for rank in 0 1; do
     python3 tools/triton_fill.py compile \
         --py /opt/tensorfold/ref/src --needs "/assets/needs-r$rank.json" \
         --options tools/dsv41_triton_options.json --arch 121 \
-        --have /assets/aot --out /assets/aot >&2
+        --have /assets/aot --out /assets/aot >"/work/compile-r$rank.json"
 done
 stage verify
 cd /assets
 test -z "$(find . ! -type d ! -type f -print -quit)"
 for file in sigs.json needs-r0.json needs-r1.json aot/aot.json; do test -s "$file"; done
-find aot sigs.json needs-r0.json needs-r1.json -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >AOTSUMS
+files=(aot sigs.json needs-r0.json needs-r1.json)
+if [[ "${TF_DSV41_PF_4K:-0}" == 1 ]]; then
+    test "$TF_DSV41_PF_4K_MEMORY_OK" = 1
+    test "$TF_DSV41_PF_WS_SHARE" = 1
+    test "$TF_DSV41_GM_GU2" = 1
+    test "$TF_DSV41_GM_V2" = 1
+    test "$TF_DSV41_PREFILL" = replay
+    test "$TF_DSV41_PREFILL_PIECES" = 1
+    test "$TF_DSV41_PREFILL_DECODE_ROWS" = 512
+    printf '%s\n' 'f0fa117672de37ae7c377b107ddf9fa0c3850d575d73b3d6cc8139a99cd71a48' >prefill-4k
+    for rank in 0 1; do
+        cp "/work/compile-r$rank.json" .
+        files+=("compile-r$rank.json")
+    done
+    files+=(prefill-4k)
+fi
+find "${files[@]}" -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum >AOTSUMS
 sha256sum --quiet -c AOTSUMS >&2
 # The /assets tmpfs root has mode 1777. Do not preserve special bits in the release.
 tar -czf - --mode=a-s,a-t --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C / assets

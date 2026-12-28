@@ -41,6 +41,8 @@ Sur nos deux Spark, le premier chargement a pris environ 9½ minutes. Le contrô
 
 Attendez que le message `Ready. The leader serves http://127.0.0.1:8888/v1` s’affiche. Après un arrêt du service ou un redémarrage du système, exécutez uniquement `./start.sh` depuis la même copie de travail du dépôt.
 
+Pour les requêtes longues, utilisez `./prepare.sh --prefill-4k` lors de la préparation. Avec le [préremplissage par blocs de 4K](../tuning.md#long-prompts), le délai médian avant l’affichage du premier texte a diminué de **12,64 %** pour une entrée de 32K jetons.
+
 ## Envoyer une requête
 
 Exécutez la commande suivante sur le nœud principal ou [redirigez le port](../setup.md#remote-clients) et exécutez-la sur le contrôleur :

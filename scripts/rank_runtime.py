@@ -20,6 +20,7 @@ from collective import cable, environment, listener_addresses
 from release import install, private, require
 
 PROFILE = "f2776db0b3ed2d8ca5aac656e9b68d20efc6893af2b9164511ae95f4ec6fd968"
+PROFILE_4K = "f0fa117672de37ae7c377b107ddf9fa0c3850d575d73b3d6cc8139a99cd71a48"
 MODEL_NAME = "DeepSeek-V4.1-Flash-1214"
 API_PORT = 8888
 PLAN_PORT = 29578
@@ -38,10 +39,20 @@ def weight_stamp(directory, files):
     return hashlib.sha256(json.dumps(summary).encode()).hexdigest()
 
 
+def check_assets(folder, flags):
+    # A 4K rank needs both the long-segment AOT programs and the 2K fallback.
+    marker = folder / "prefill-4k"
+    if flags.get("TF_DSV41_PF_4K") == "1":
+        require(os.path.lexists(marker) and private(marker).st_size == 65
+                and marker.read_text() == PROFILE_4K + "\n", "need matching 4K assets")
+    else:
+        require(not os.path.lexists(marker), "unexpected 4K assets")
+
+
 def command(root, cache, rank, network, local, paths, flags):
     require(type(rank) is int and rank in (0, 1), "bad rank")
     policy = json.dumps(flags, sort_keys=True, separators=(",", ":")).encode()
-    require(hashlib.sha256(policy).hexdigest() == PROFILE, "settings differ from the AOT build")
+    require(hashlib.sha256(policy).hexdigest() in (PROFILE, PROFILE_4K), "settings differ from the AOT build")
     interface, hca, gid = network
     address = ipaddress.IPv4Address(local)
     net = ipaddress.ip_network(f"{local}/30", strict=False)
@@ -123,6 +134,12 @@ def evidence(line, rank, hca, gid):
         return "native-adapter"
     if "engram: rows from " in line and f"/tables-r{rank} " in line:
         return "engram-uring" if "io_uring on" in line else "engram-read"
+    if "serve knobs:" in line and "prefill rows 4096 (4K:" in line:
+        return "prefill-4k-configured"
+    if f"prefill 4K: rank {rank}: workspace " in line and "allocated and zeroed" in line:
+        return "prefill-4k-workspace"
+    if "prefill workspace:" in line and "2,048-row segments (fallback" in line:
+        return "prefill-4k-fallback"
     if "dsv41 lookup:" in line and ", prediction" in line:
         return "prediction-armed"
     for marker, tag in (
@@ -247,6 +264,7 @@ def run(plan):
         info = install(root, kind, entry["sha256"], entry["bytes"], verify_only=True)
         require(info == entry["verified"], "release changed")
         paths[kind] = root / "runtime" / (kind + "-" + entry["sha256"])
+    check_assets(paths["assets"], plan["flags"])
     for name, count in (("model", 48), (f"tables-r{rank}", 3)):
         proof = plan["inputs"][name]
         require(len(proof["files"]) == count and private(root / name, directory=True).st_dev == device,

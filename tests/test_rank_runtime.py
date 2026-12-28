@@ -84,6 +84,26 @@ class NativeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unexpected"):
                 rank.evidence(line, 0, "hca0", 3)
 
+    def test_4k_assets_and_fallback(self):
+        flags = {"TF_DSV41_PF_4K": "1"}
+        rank.check_assets(self.root, {})
+        with self.assertRaisesRegex(ValueError, "matching"):
+            rank.check_assets(self.root, flags)
+        marker = self.root / "prefill-4k"
+        marker.touch(mode=0o600)
+        marker.write_text(rank.PROFILE + "\n")
+        with self.assertRaisesRegex(ValueError, "matching"):
+            rank.check_assets(self.root, flags)
+        marker.write_text(rank.PROFILE_4K + "\n")
+        rank.check_assets(self.root, flags)
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            rank.check_assets(self.root, {})
+        lines = {"serve knobs: pf_dense fused, prefill rows 4096 (4K: one x3gm block)": "configured",
+                 "prefill 4K: rank 1: workspace 2150 MiB allocated and zeroed in 3.5 ms": "workspace",
+                 "prefill workspace: this prompt piece runs 2,048-row segments (fallback 1)": "fallback"}
+        for line, kind in lines.items():
+            self.assertEqual(rank.evidence(line, 1, "hca0", 3), "prefill-4k-" + kind)
+
     def test_detect_same_size_replacement_and_extras(self):
         path = self.root / "model"
         path.touch(mode=0o600)

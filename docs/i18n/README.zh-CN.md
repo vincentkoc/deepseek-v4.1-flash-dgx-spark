@@ -41,6 +41,8 @@ cp scripts/local.example.toml local.toml
 
 请等到出现 `Ready. The leader serves http://127.0.0.1:8888/v1`。停止服务或重启机器后，只需在原来的仓库工作目录中运行 `./start.sh`。
 
+如需处理长提示词，请在准备阶段运行 `./prepare.sh --prefill-4k`。对于 32K token 的输入，[4K 分块预填充](../tuning.md#long-prompts) 使首段文本的返回时间中位数缩短了 **12.64%**。
+
 ## 发送请求
 
 在主节点上运行以下命令，或先[设置端口转发](../setup.md#remote-clients)，再在控制机上运行：

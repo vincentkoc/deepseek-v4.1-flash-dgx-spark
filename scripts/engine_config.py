@@ -14,7 +14,7 @@ SETTINGS = {
 }
 
 
-def render(raw):
+def render(raw, *, prefill_4k=False):
     if hashlib.sha256(raw).hexdigest() != CONFIG_SHA:
         raise ValueError("unexpected Mia configuration")
     # Only the pinned settings and dsv41_engine_env definition. Never source
@@ -25,11 +25,14 @@ def render(raw):
     bash = shutil.which("bash")
     if not bash:
         raise RuntimeError("Bash 4.3+ required")
+    settings = dict(SETTINGS)
+    if prefill_4k:
+        settings.update(PF_4K="1", PF_WS_SHARE="1", GM_GU2="1")
     result = subprocess.run(
         [bash, "--norc", "--noprofile", "-c", source], check=True, text=True,
         stdin=subprocess.DEVNULL, capture_output=True,
         env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C",
-             "IMAGE": "offline", **SETTINGS},
+             "IMAGE": "offline", **settings},
     )
     if result.stderr:
         raise RuntimeError("Mia configuration diagnostics")
@@ -49,4 +52,9 @@ def render(raw):
             raise ValueError(f"missing setting {name}")
     if flags.get("TF_TP_WORLD") != "2" or flags.get("TF_COMM_BACKEND") != "roce":
         raise ValueError("unexpected topology")
+    expected = {"GM_V2": "1", "PREFILL": "replay", "PREFILL_PIECES": "1", "PREFILL_DECODE_ROWS": "512"}
+    for name in ("PF_4K", "PF_4K_MEMORY_OK", "PF_WS_SHARE", "GM_GU2"):
+        expected[name] = "1" if prefill_4k else None
+    if any(flags.get("TF_DSV41_" + k) != v for k, v in expected.items()):
+        raise ValueError("unexpected prefill configuration")
     return flags

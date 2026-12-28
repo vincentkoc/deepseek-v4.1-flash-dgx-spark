@@ -41,6 +41,8 @@ cp scripts/local.example.toml local.toml
 
 `Ready. The leader serves http://127.0.0.1:8888/v1` 메시지가 나타날 때까지 기다리세요. 서버를 중지하거나 시스템을 재부팅한 뒤에는 같은 체크아웃 디렉터리에서 `./start.sh`만 실행하면 됩니다.
 
+긴 프롬프트를 사용한다면 준비 단계에서 `./prepare.sh --prefill-4k`를 실행하세요. 32K 토큰 입력에서 [4K 프리필](../tuning.md#long-prompts)을 사용하니 첫 텍스트가 나올 때까지 걸린 시간의 중앙값이 **12.64%** 줄었습니다.
+
 ## 요청 보내기
 
 리더에서 다음 명령을 실행하거나, [포트 포워딩을 설정한 뒤](../setup.md#remote-clients) 컨트롤러에서 실행하세요.

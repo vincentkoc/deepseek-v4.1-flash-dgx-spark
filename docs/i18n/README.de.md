@@ -41,6 +41,8 @@ Auf unseren beiden Sparks dauerte das erste Laden etwa 9½ Minuten. Der Steuerre
 
 Warte, bis `Ready. The leader serves http://127.0.0.1:8888/v1` erscheint. Führe nach einem Stopp des Dienstes oder einem Systemneustart nur `./start.sh` aus demselben Checkout aus.
 
+Bei langen Eingaben kannst du für die Vorbereitung `./prepare.sh --prefill-4k` verwenden. Mit [4K-Prefill](../tuning.md#long-prompts) sank die mediane Wartezeit bis zum ersten Text bei 32K Tokens um **12,64 %**.
+
 ## Eine Anfrage senden
 
 Führe den folgenden Befehl auf dem Leader aus oder [leite den Port weiter](../setup.md#remote-clients) und führe den Befehl auf dem Steuerrechner aus:

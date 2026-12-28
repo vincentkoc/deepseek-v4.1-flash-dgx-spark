@@ -41,6 +41,8 @@ cp scripts/local.example.toml local.toml
 
 `Ready. The leader serves http://127.0.0.1:8888/v1` と表示されるまで待ちます。サービスの停止後やマシンの再起動後は、同じ作業ディレクトリから `./start.sh` を実行するだけです。
 
+長いプロンプトを使う場合は、準備の段階で `./prepare.sh --prefill-4k` を実行します。[4K プリフィル](../tuning.md#long-prompts) によって、32K トークンの入力で最初のテキストが返るまでの時間の中央値が **12.64%** 短縮されました。
+
 ## リクエストの送信
 
 次のコマンドはリーダー上で実行するか、[ポート転送を設定](../setup.md#remote-clients)してからコントローラー上で実行してください。

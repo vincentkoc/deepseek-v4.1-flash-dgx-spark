@@ -1,12 +1,39 @@
-# Tuning references
+# Tuning
 
 Start with [our results](results.md) and [Mia's settings](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/scripts/config.sh).
 Change one setting at a time and keep the model, prompt set, concurrency
 and clocks fixed. Measure long-input latency separately from decode.
 
-- **Prefill.** [Mia's C1 preset](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/scripts/local.sh.c1-example)
-  uses 4,096-row kernels. Rebuild matching assets and check both long
-  prompts and interactive latency under load.
+## Long prompts
+
+On our pair, 4K reduced median time to first text by **12.64%** at 32K.
+The [4K comparison](results.md#4k-prefill) uses the 4,096-row
+kernels from [Mia's C1 preset](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/scripts/local.sh.c1-example)
+with both client slots still available. The context limit stays at
+131,072 tokens per slot.
+
+Try this for workloads with long, fresh prompts. If the pair is
+running, let requests finish and run `./stop.sh`. Each new profile used
+about 100 GiB per Spark for prepared weights. Keep more than 135 GiB free
+on each host after that. Preparation checks the weights again and builds
+matching kernels.
+
+```sh
+./prepare.sh --prefill-4k
+./start.sh
+./start.sh bench
+```
+
+A short startup request can leave the 4K workspace pending. The
+benchmark checks that both GPUs allocated it and reports `workspace_rows`
+when both succeed.
+
+If either falls back, stop the pair and run `./prepare.sh` without the
+flag, then `./start.sh`. Keep the original files for this switch.
+A new profile has its own cache. The first launch can take several minutes.
+
+## Other experiments
+
 - **NVMe.** Both ranks already stream local [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig).
   [Saved sessions](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_snapshot.zig)
   can reuse prefixes across requests. They may retain prompt content and

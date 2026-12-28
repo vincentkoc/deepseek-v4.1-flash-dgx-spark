@@ -141,7 +141,26 @@ def assets(folder, context, lock_bytes):
         rel = f"aot/cubins/{key}.cubin"
         if rel not in files:
             files[rel] = digest(folder / rel, b"\x7fELF")
-    coverage(needs, kernels)
+    variants = coverage(needs, kernels)
+    if os.path.lexists(folder / "prefill-4k"):
+        marker = read(folder / "prefill-4k", 65)
+        require(re.fullmatch(rb"[a-f0-9]{64}\n", marker), "invalid profile marker")
+        files["prefill-4k"] = hashlib.sha256(marker).hexdigest()
+        seen = set()
+        for rank, items in enumerate(needs):
+            name = f"compile-r{rank}.json"
+            report = read(folder / name, 2048)
+            result = json.loads(report)
+            # The compiler starts empty and shares variants with the following rank.
+            requested = {variant(item, False) for item in items}
+            added = len(requested - seen)
+            require(all(type(result[k]) is int for k in ("needs", "compiled", "had"))
+                    and result["failed"] == [] and result["needs"] == len(items)
+                    and result["compiled"] == added and result["had"] == len(items) - added,
+                    "incomplete compilation")
+            seen.update(requested)
+            files[name] = hashlib.sha256(report).hexdigest()
+        require(len(seen) == len(kernels) == variants, "unexpected variant count")
     expected = {folder / p for p in files if p.endswith(".cubin")}
     require(set((folder / "aot/cubins").iterdir()) == expected, "unexpected cubin")
     encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
