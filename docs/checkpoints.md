@@ -71,7 +71,27 @@ The tables and their `wkv` projections are separate. Read the
   [ArcFlash settings](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
   before enabling `ENGRAM_X8`. That path expects Mia’s float matrices.
 
-These checks never rewrite a checkpoint or change the launcher's inputs.
+### Prepare a Plus-Ten copy for ArcFlash
+
+Skip this step for the default Mia launch. [ArcFlash Turbo](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/AGENTS.md#plus-ten-weights)
+needs six tensors absent from the pinned Plus-Ten index. For each of
+layers 1 and 14, take `k_weight` and `q_weight` in BF16 and `wkv.weight`
+in FP16 from Mia. The separate Engram tables still have to be packed.
+
+Run [the copy tool](../scripts/plus.py) on the machine holding both
+pinned checkpoints. Allow **191 GiB extra**. Use private directories
+(mode 700) and regular files (mode 600) you own, without links. The
+output directory must be new and outside both inputs.
+
+```sh
+python3 -I -B scripts/plus.py "$MIA_DIR" "$PLUS_DIR" "$WORK/plus-trial"
+```
+
+The tool checks the Mia index and both source shards, copies Plus-Ten
+and checks all 51 files. It adds one shard, reads it back and updates
+only the copy's index. Keep the printed SHA-256 values for the new
+shard and index. Use `$WORK/plus-trial/model` as ArcFlash's `MODEL_DIR`
+on success. The normal launcher keeps using Mia.
 
 ## Which path to try
 
