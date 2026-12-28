@@ -67,6 +67,44 @@ container with no network or host mounts.
 
 </details>
 
+### Reasoning budgets
+
+With a budget of **1,536** reasoning tokens, all six Go packages passed.
+The low-effort control hit the 8,192-token output limit on a repeat of
+the retry-budget task. That ruled out a clean comparison, so we kept
+the current settings and skipped the follow-up.
+
+| Series | Request | First text (s) | Elapsed (s) | Packages passed |
+| --- | --- | ---: | ---: | ---: |
+| A | Low | 53.88 | 70.08 (44.35–84.62) | 6/6 |
+| A | Low + 512 | 8.00 | 22.58 (20.96–24.42) | 4/6 |
+| A | Thinking off | 0.41 | 14.23 (11.42–17.79) | 5/6 |
+| B | Low | 54.14 | 70.01 (44.00–95.89) | 5/6 |
+| B | Low + 1,024 | 15.77 | 30.96 (27.47–33.73) | 5/6 |
+| B | Low + 1,536 | 23.54 | 36.99 (32.97–43.12) | 6/6 |
+
+We rotated the three settings through every order in each series.
+The six Go tasks specified a sliding window, deduplication set, retry budget,
+TTL cache, rolling counter or fixed-window quota. Medians include failed
+attempts. Parentheses show full ranges. We used 4K prefill, one stream,
+temperature 0 and no cached tokens.
+
+To try the 1,536-token setting, add these fields to one streaming chat request.
+
+```json
+{"reasoning_effort":"low","thinking_budget":1536}
+```
+
+The low control omitted `thinking_budget`. The API reported one extra
+reasoning token for each specified budget. To turn thinking off, we
+omitted both fields and used `{"chat_template_kwargs":{"enable_thinking":false}}`.
+
+A package needed two named files, a normal finish, fewer than 1,100
+words, passing generated tests and independent boundary and concurrency
+tests under the race detector. Before trying new windows, we required
+both settings to pass every case and the slowest candidate to beat
+the fastest baseline.
+
 ## Exact edits
 
 Each of six synthetic Python renames passed with and without drafting.
