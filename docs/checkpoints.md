@@ -71,6 +71,24 @@ external Engram tables and the separate Plus-Ten projection copy.
 | Plus-Ten | 176.41 GiB | 6.75 GiB | 6.02 GiB | 5/40 | 2/40 |
 | REAP | 122.77 GiB | 6.75 GiB | 7.28 GiB | 40/40 | 32/40 |
 
+For a full pass with six experts per layer, how much data is selected?
+`--headers` sums the six smallest and six largest expert payloads in
+each layer. It adds those bounds across 40 layers and reports them in
+`top_six_bytes`.
+
+| Pack | Minimum | Maximum |
+| --- | ---: | ---: |
+| Mia | 2.877 GiB | 2.877 GiB |
+| Plus-Ten | 2.647 GiB | 3.604 GiB |
+| REAP | 2.877 GiB | 2.877 GiB |
+
+Mia and REAP both select exactly **3,089,574,720 bytes**. Pruning frees
+space for other work while leaving the size of the six selected experts
+unchanged. Plus-Ten varies by route. A threshold that uses fewer experts
+changes this calculation. The bounds count stored tensors once and
+exclude shared experts, attention, batching and speculative reuse. Measure
+device traffic and tokens per second separately.
+
 Why check widths? [ArcFlash’s fixed-width kernels](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L89-L101)
 can skip a per-expert width choice during prefill. The last two columns
 count layers where every routed expert uses the same supported tile

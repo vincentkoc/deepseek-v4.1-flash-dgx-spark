@@ -129,7 +129,7 @@ def expert(fetch, path, base, header, layer, slot):
     return tensors
 
 
-def count_payload(header, totals, widths):
+def count_payload(header, totals, widths, by_expert):
     """Count stored bytes including quantization scales, without fetching tensor data."""
     cursor = 0
     for name, tensor in sorted(header.items(), key=lambda pair: pair[1]["data_offsets"]):
@@ -137,8 +137,10 @@ def count_payload(header, totals, widths):
         require(type(start) is int and type(end) is int and start == cursor <= end, "invalid payload span")
         if name.startswith("layers.") and ".ffn.experts." in name:
             group = "routed"
+            _, layer, _, _, slot, projection, _ = name.split(".")
+            key = int(layer), int(slot)
+            by_expert[key] = by_expert.get(key, 0) + end - start
             if name.endswith(".trellis"):
-                _, layer, _, _, _, projection, _ = name.split(".")
                 shape = tensor["shape"]
                 require(tensor["dtype"] == "I16" and len(shape) == 3
                         and all(type(d) is int and d > 0 for d in shape)
@@ -151,6 +153,18 @@ def count_payload(header, totals, widths):
             group = "other"
         totals[group] += end - start
         cursor = end
+
+
+def top_six_bytes(by_expert, experts):
+    """Bounds for six distinct routed slots per layer, independent of routing frequency."""
+    require(experts >= 6 and len(by_expert) == 40 * experts, "missing routed payloads")
+    lower = upper = 0
+    for layer in range(40):
+        sizes = sorted(by_expert.get((layer, i), 0) for i in range(experts))
+        require(sizes[0] > 0, "empty expert")
+        lower += sum(sizes[:6])
+        upper += sum(sizes[-6:])
+    return {"min": lower, "max": upper}
 
 
 def uniform_layers(widths, experts):
@@ -217,7 +231,7 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
         for layer in range(40):
             path = weights[f"layers.{layer}.ffn.gate.weight"]
             shards.setdefault(path, []).append(layer)
-    widths = {}
+    widths, by_expert = {}, {}
     for path, layers in shards.items():
         require(re.fullmatch(r"[\w-]+\.safetensors", path), "unexpected shard name")
         raw, header = read_header(fetch, path)
@@ -226,15 +240,17 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
                 "sample disagrees with index or length")
         check_routers(header, result["experts"], layers)
         if headers:
-            count_payload(header, result["payload_bytes"], widths)
+            count_payload(header, result["payload_bytes"], widths, by_expert)
         if rows is not None:
             for layer in layers:
                 gate = fingerprints(fetch, path, len(raw), header, layer, result["experts"])
                 # Keep only the two sample headers until we know the original expert IDs.
                 read = partial(expert, fetch, path, len(raw), header, layer) if layer in SAMPLES else None
                 rows[layer] = gate, read
-    if headers and result["backbone"] != "native":
-        result["uniform_layers"] = uniform_layers(widths, result["experts"])
+    if headers:
+        result["top_six_bytes"] = top_six_bytes(by_expert, result["experts"])
+        if result["backbone"] != "native":
+            result["uniform_layers"] = uniform_layers(widths, result["experts"])
     result.update(name=name, revision=PACKS[name][1], headers=len(shards), routers=40 if routers or headers else 0)
     return result
 
