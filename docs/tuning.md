@@ -129,38 +129,75 @@ runs in the 28 December 2026 snapshot, including alternate profiles.
 Each name opens the raw run card. See [our local decode results](results.md#spark-model-bench)
 for the same protocol on one rail. The prompts and deployments differ.
 
-| Pack and profile | Code tok/s | Prose tok/s | Cold 32K first token | Decode checks | Tasks | Short NLL |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Plus-Ten 2.8 · Turbo](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/CARD.md) | 102.18 | 67.99 | 5.115 s | 15/15 | 12/12 | 1.3057 |
-| [Plus-Ten 2.8 · Sprint](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-sprint-p5-tp2/CARD.md) | 105.42 | 66.84 | 5.150 s | 14/15 | 12/12 | 1.3057 |
-| [BeastLlama 3.0 · Quality](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/CARD.md) | 91.22 | 53.63 | 6.393 s | 15/15 | 12/12 | 1.2988 |
-| [Native · ds41-fast](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/CARD.md) | 78.91 | 53.81 | 3.943 s | 15/15 | 11/12 | 1.2963 |
+| Pack and profile | Code tok/s | Visible code | Prose tok/s | Cold 32K | Decode | Go tests | Tasks | Short NLL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Plus-Ten 2.8 · Turbo](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/CARD.md) | 102.18 | [38.94 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/rigmark.json) | 67.99 | 5.115 s | 15/15 | 5/5 | 12/12 | 1.3057 |
+| [Plus-Ten 2.8 · Sprint](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-sprint-p5-tp2/CARD.md) | 105.42 | [42.85 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-sprint-p5-tp2/rigmark.json) | 66.84 | 5.150 s | 14/15 | 4/5 | 12/12 | 1.3057 |
+| [BeastLlama 3.0 · Quality](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/CARD.md) | 91.22 | [61.35 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/rigmark.json) | 53.63 | 6.393 s | 15/15 | 4/5 | 12/12 | 1.2988 |
+| [Native · ds41-fast](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/CARD.md) | 78.91 | [57.20 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/rigmark.json) | 53.81 | 3.943 s | 15/15 | 4/5 | 11/12 | 1.2963 |
+| [JANGHT 2.97 · Ocean’s 12](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/CARD.md) | 94.05 | [47.18 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/rigmark.json) | 66.97 | 6.644 s | 15/15 | 4/5 | 12/12 | 1.3173 |
 
-The first three runs use ArcFlash v1.5.0 on two ASUS GX10s. Both Plus-Ten runs
-trim experts at 0.85. Sprint’s [fourth code answer](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-sprint-p5-tp2/rigmark.json)
-hit the 8,192-token limit. Quality keeps all six selected experts.
-The native run uses ds41-fast v0.20.0 on two DGX Sparks. It missed the
-statement-redaction task. Lower prompt negative log likelihood (NLL)
-means the model assigned higher probability to the reference text.
+**Turbo alone passed all three checks** across the ten low-effort runs.
+All 15 streams finished, all five Go packages passed and all 12 tasks succeeded.
+Sprint had the highest code rate. Turbo showed code **3.92 s earlier**.
+Median time to finish was 48.42 s for Turbo and 52.70 s for Sprint.
+Sprint’s fourth code stream hit the 8,192-token cap. Both use
+a 0.85 expert threshold. Quality keeps all six selected experts.
+All three ran ArcFlash v1.5.0 on two ASUS GX10s.
+
+The other two runs used DGX Sparks. Native ds41-fast v0.20.0 missed the
+statement-redaction task. [Ocean’s 12](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/entry.json)
+uses a different fine-tune and skips experts. Lower prompt negative log
+likelihood (NLL) means higher probability on the reference text.
 
 <details>
-<summary>How we selected the runs</summary>
+<summary>Which measurements can I compare?</summary>
 
 We rebuilt the [board](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/site/data/leaderboard.json) with its
-[pinned tools](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/build.py) and matched the file byte for byte.
+[pinned tools](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/build.py) and matched the published file byte for byte.
 Of 304 entries, 30 used DeepSeek V4.1 Flash in the two-device class.
-Thirteen used [Protocol 5](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json) and the 1214 model.
-Ten specified low effort. All ten had complete matching checksums.
-We selected two builds with their named presets from that group. Code and prose each use the median of five streams,
-including reasoning. The decode checks cover normal completion and
-structured output. They do not compile or test the generated code.
-Hardware, clocks, quantization, routing, cache and prompts differ.
+Thirteen used [Protocol 5](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json) and 1214.
+Ten specified low effort. We show five of those ten. All 13 sets of
+listed checksums matched.
+
+Code and prose rates are medians of five streams including reasoning. Visible code
+measures time to first content. Cold 32K uses time to first token.
+The decode checks cover normal completion and structured output.
+Separately, we ran each Go answer against the tests it generated under
+Go 1.26.4 with the race detector in an offline Linux ARM64 container.
+We saved the two code blocks as implementation and tests without fixes.
+Of 50 low-effort answers, 44 passed, two failed to build, three failed
+their own tests and one stopped early. The third Quality answer failed
+to build. These checks do not affect the board’s score. Passing tests
+written by the same model cannot establish full correctness.
+
+To get first-visible and wall times for another run, save its
+`rigmark.json` and run this in the same directory. It prints completion counts and
+median seconds to first text and finish. Prompt details, clocks, hardware and weights vary.
+
+```sh
+python3 -I -B - <<'PY'
+import json
+from statistics import median
+
+with open("rigmark.json", encoding="utf-8") as data:
+    groups = json.load(data)["decode"]
+for task, group in groups.items():
+    runs = group["runs"]
+    visible = [row["time_to_first_visible_seconds"] for row in runs]
+    if not runs or None in visible:
+        raise SystemExit(f"{task} lacks visible output")
+    print(task, group["completion_gate"], round(median(visible), 2),
+          round(median(row["wall_seconds"] for row in runs), 2))
+PY
+```
 
 </details>
 
 ### One cable can carry two rails
 
-Both stacks above report two RDMA rails. Our pair uses one at MTU 1500.
+Nine of ten low-effort runs report two RDMA rails. Ocean’s 12 leaves
+the rail count unspecified. Our pair uses one at MTU 1500.
 The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) maps two RDMA devices to
 one physical port. Check which devices carry traffic on both ends before
 buying another cable. Compare payload rate and end-to-end latency
