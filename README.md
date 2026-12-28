@@ -11,7 +11,8 @@ the [official Engram shards](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Fl
 and [TensorFold](https://github.com/ashhart/TensorFold/tree/83b5b7f186570f74066f31454b43f499d54a8628)
 with Mia's matching patches. The first profile keeps all experts, enables
 DSpark and uses two slots, a 131,072-token context and a 262,144-token
-shared pool. It targets text and tools.
+shared pool. It targets text and tools. Active KV stays in unified
+memory. Disk sessions and the vision sidecar are off.
 
 ## What the pair delivered
 
@@ -38,12 +39,15 @@ a matched RoCE v2 link and local NVMe. The service profile assumes a
 standard first user with UID and GID 1000, a home directory on the root
 volume, systemd with transient units, and Linux support for unnamed
 temporary files. It needs 110 GiB of available memory on **each** host
-at launch. Free the GPUs before starting.
+at launch. Free the GPUs before starting. The first cold start took
+9 minutes 29 seconds. The two transient services survive SSH logout
+and require a fresh start after reboot.
 
 1. [Stage the weights](#stage-the-weights) once on the leader.
 2. [Build TensorFold and NCCL](BUILD.md) once in an offline arm64 container.
-3. [Install, test the link and distribute the model](RUNTIME.md). Build
-   both ranks' kernels, pack Engram and verify the four tables.
+3. [Install, test the link and distribute the model](RUNTIME.md). Put
+   the shared kernels on both ranks, pack Engram and verify the four
+   tables.
 4. [Start the two services and try a completion](SERVICE.md). Only the
    leader serves requests. Use an SSH forward for remote clients.
 5. [Validate tools, long input and decode throughput](BENCHMARK.md).
@@ -51,8 +55,9 @@ at launch. Free the GPUs before starting.
 6. [Choose the next experiment](TUNING.md). Follow the upstream code for
    expert pruning, KV storage, prefix reuse and hot or cold expert placement.
 
-The controller uses Python 3.11+, Bash 4.3+, Git and OpenSSH. Keep a copy
-of the same recipe revision on each host. No password, private key or
+The controller uses Python 3.11+, Bash 4.3+, Git, jq and OpenSSH. On both
+Sparks, use a short Linux hostname that matches its SSH alias. Keep the
+same recipe revision on the controller and both ranks during setup. No password, private key or
 machine-specific settings file belongs in the checkout.
 
 ## Stage the weights

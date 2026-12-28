@@ -75,16 +75,18 @@ installed releases again at launch.
 
 ## Start and check
 
-1. Verify the direct link and access policy and the two independent SSH routes.
-   Check for concurrent jobs, GPU use and listeners. Confirm 110 GiB of
-   available memory per host and capacity for the prepared images on NVMe.
+1. Verify the direct link, access policy and the two independent SSH routes.
+   Check for concurrent jobs, GPU use and listeners. Each rank needs 110 GiB
+   of available memory and more than 135 GiB free on the cache volume at
+   launch. This free-space check also runs when prepared images exist.
    The unit must be absent. Record the two reviewed program digests.
 2. Run the reviewed [transient service](https://manpages.ubuntu.com/manpages/noble/man1/systemd-run.1.html)
    commands from the previous step through the administrative route, first
    on the follower and then the leader. Only the fixed system service
    manager needs administrator privileges. Never run the rank program as
-   root. Use a distinct description for the activation, and record each
-   unit's invocation ID, main PID and exact program digest.
+   root. Add a unique `--description` to the `systemd-run` options before
+   the `--` separator. Record the description, invocation ID, main PID
+   and exact program digest on each rank.
 3. Check the two processes and the events for **these invocations**.
    The service has no effective capabilities and uses a private cache
    with read-only inputs. Only rank zero may bind the API, on IPv4
@@ -130,7 +132,7 @@ In another terminal check the endpoint. The SSH forward binds only IPv4
 loopback. A client on the leader itself uses port 8888 directly.
 
 ```sh
-curl --fail --silent --show-error http://127.0.0.1:18888/v1/models
+curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:18888/v1/models
 ```
 
 Only identities already permitted to use this forward can open the tunnel.
@@ -138,7 +140,7 @@ The API binds to loopback. Anyone with access to that local socket can
 send a request. Stop the foreground SSH connection to close the forward.
 
 ```sh
-curl --fail --silent --show-error http://127.0.0.1:18888/v1/chat/completions \
+curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:18888/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"DeepSeek-V4.1-Flash-1214","messages":[{"role":"user","content":"Return only the sum of 17 and 25."}],"temperature":0,"chat_template_kwargs":{"enable_thinking":false},"max_tokens":32}'
 ```

@@ -9,11 +9,14 @@ and private working paths outside Git.
 
 On each host use a private directory on the root NVMe volume.
 Create the follower's empty directory with `mkdir -p -m 700 "$HOME/models/deepseek-1214"`.
-Use mode 0600 for input archives. Copy the two
-verified releases there as `release-<sha256>.tar.gz`. Take the exact digest
-and byte count of each from the independent build receipt. Run as UID 1000. Set `artifacts` to the private directory with the builder's
-JSON receipts. The engine and library archives start with `release-`. The
-final assets archive starts with `assets-`.
+Copy the three archives named by the build receipts into this directory
+on each host. Keep their original names, mode 0600 and owner UID 1000.
+The engine and NCCL filenames start with `release-`. The asset bundle
+starts with `assets-`. The rank verifies all three at every startup.
+Keep them even after unpacking.
+
+Run as UID 1000. Set `artifacts` to the private directory containing
+the builder's JSON receipts, including the original hashes and sizes.
 
 ```sh
 umask 077
@@ -60,8 +63,9 @@ printf '%s/%s' "$cable_ipv4" "$mac" | sha256sum
 ```
 
 Use the two digests for `leader_seal` and `follower_seal` on the controller.
-Set `leader` and `follower` to the short hostnames. The transfer uses
-the checked collective library release and CUDA 13 on each host.
+Set `leader` and `follower` to the short hostnames. On the controller,
+read `nccl_sha` and `nccl_bytes` from the same build receipt as above.
+The transfer uses that NCCL release and CUDA 13 on each host.
 
 ```bash
 link=(--seals "$leader_seal" "$follower_seal" --interface "$interface"
@@ -138,7 +142,9 @@ python3 -I -B pack_tables.py "$root" "$engine_sha" "$engine_bytes" >"$private/ta
 [The packer wrapper](pack_tables.py) checks the five official inputs, runs
 the engine's 200,004 sampled row checks per rank and hashes all four tables.
 It validates the unequal layer splits and headers before atomic publication.
-Transfer the checked receipt to the controller. Use the second array for the transfer. Keep the full receipt for startup.
+Copy the full `tables.json` to the controller and the follower using
+the verified SSH routes. Keep it private on both ranks for startup.
+On the controller, use only the second array for the transfer.
 
 ```bash
 jq -e '.tables[1] | select(length == 3)' "$private/tables.json" >"$private/worker.json"
@@ -188,7 +194,7 @@ the rest use 60. The probe has a 65,536-row cache per layer. The serving
 profile uses 524,288. The raw device-depth loop discards the return value
 of `pread`, so its timings are excluded.
 
-## Give both ranks their own shared bootstrap key
+## Give the pair a shared bootstrap key
 
 Run [the one-time provisioner](rank_key.py) from the controller only after
 the artifacts pass. Both targets need the verified Linux filesystem support
