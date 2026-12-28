@@ -30,6 +30,10 @@ measure speed only.
 Median time to **visible code was 46.85 seconds**. The first reasoning
 token arrived after 0.39 seconds. For interactive use, measure both.
 
+[Same prompts on two systems](#replaying-the-arcflash-code-prompts) ·
+[Reasoning budgets](#reasoning-budgets) · [Prefix reuse](#cold-input-and-immediate-replay) ·
+[Two clients](#two-clients)
+
 | Task | Decode tokens/s (min–max) | First token, s | First text, s | Finish, s | Reasoning share | Draft acceptance |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Go | 78.06 (71.97–82.45) | 0.389 | 46.85 | 63.07 | 70.6% | 71.2% |
@@ -66,6 +70,38 @@ A second exercised 64 concurrent callers. Go checks used an isolated
 container with no network or host mounts.
 
 </details>
+
+### Replaying the ArcFlash code prompts
+
+We replayed ten published requests on the running Mia setup. The
+request objects matched the originals, including nonces, time windows
+and sampling settings. We alternated the two sets one request at a
+time. No ArcFlash engine ran locally.
+
+| Input set | Published first text | Local first text | Published finish | Local finish | Local completions | Published Go | Local Go |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Quality](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/rigmark.json) | 61.35 | 49.71 | 66.95 | 65.16 (57.15–111.57) | 4/5 | 4/5 | 4/5 |
+| [Turbo](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/rigmark.json) | 38.94 | 54.98 | 48.42 | 69.19 (51.72–105.33) | 5/5 | 5/5 | 4/5 |
+
+Seconds, medians of five with local elapsed ranges. Both Go columns
+count packages passing their own tests locally under `go test -race`.
+Compare matching requests as well as the group medians. The published
+Quality run finished sooner on four of five requests, despite a higher
+median finish time. Turbo finished sooner on all five. The median
+local delay per matched request was 11.06 s for Quality and 27.68 s
+for Turbo. Both local misses involved the retry budget. One reply cut
+off, and the other compared incompatible Go types.
+
+The [published runs](tuning.md#other-engines-on-two-sparks) used two
+GX10s, two rails and different weights. The timings describe each setup
+as a whole.
+
+A separate retry of the truncated request set `thinking_budget` to
+1,536. It took 39.39 s, or 150.96 s including the first attempt.
+The package passed both generated tests and a 64-caller race check.
+After a long pause the code reset the refill schedule. Our independent
+test expected it to stay aligned with the original intervals. The prompt
+left that choice open. The table excludes this retry.
 
 ### Reasoning budgets
 
@@ -104,6 +140,53 @@ words, passing generated tests and independent boundary and concurrency
 tests under the race detector. Before trying new windows, we required
 both settings to pass every case and the slowest candidate to beat
 the fastest baseline.
+
+### Cold input and immediate replay
+
+The 4K pair reported **zero cached tokens** in all nine immediate
+replays. We kept sessions off. The repeated outputs matched their
+originals in every pair.
+
+| Exact tokens | First token, cold (s) | First token, replay (s) | Cold tokens/s |
+| ---: | ---: | ---: | ---: |
+| 8,192 | 2.706 (2.700–2.710) | 2.710 (2.700–3.371) | 3,028 |
+| 32,768 | 10.311 (10.310–12.105) | 10.320 (10.301–10.326) | 3,178 |
+| 65,536 | 21.128 (21.085–22.164) | 21.729 (21.165–21.749) | 3,102 |
+
+Medians (min–max) of three pairs each. We adapted the
+[benchmark’s prefill requests](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/run.py)
+from [RigMark](https://github.com/alexellis/rigmark/blob/946394fa53db83a6865f6e3ae56594e1c299fb2a/bench.py). We used a fresh nonce per pair,
+exact token IDs and eight output tokens.
+The server rejected `cache_salt`, so we omitted it and checked cache
+usage on every response. Input rate divides tokens by time to first
+output, including HTTP. The 131,072-token slot also has to fit the
+reply. We skipped 131,072 and 262,144 input tokens.
+
+### Two clients
+
+In three rounds per setting, median total throughput rose from
+59.88 (59.53–69.84) to 85.85 (84.08–95.56) tokens/s with
+two simultaneous code requests. Per-stream decode fell from
+65.59 to 53.43 tokens/s. All nine streams spent their entire 256-token
+allowance on reasoning. No code reached either client.
+
+Two independent callers then requested 50 exact JSON records each.
+On three fresh pairs, the two requests together finished **31.7%
+sooner** than the sequential pair at the median.
+
+| Set | Dispatch | Both ready (s) | First text (s) | Per call (s) | Exact |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Six pairs | Sequential | 15.38 (13.49–16.72) | 3.43 | 7.54 | 12/12 |
+| Six pairs | Concurrent | 10.67 (9.38–12.35) | 5.08 | 10.38 | 12/12 |
+| Three new pairs | Sequential | 15.90 (15.58–16.20) | 3.84 | 7.89 | 6/6 |
+| Three new pairs | Concurrent | 10.86 (10.39–11.18) | 5.24 | 10.63 | 6/6 |
+
+Medians with full pair ranges. Pair time starts when both jobs are
+ready. Per-call time and first text start at dispatch. We alternated
+order, used low effort, 4K prefill and no cache. Each reply had to
+finish normally with the exact 50 integer pairs in order. All 36 replies
+passed. Text matched byte for byte across schedules for each of the 18
+inputs. The concurrent pair finished first in every comparison.
 
 ## Exact edits
 

@@ -68,6 +68,56 @@ print(api("/v1/chat/completions", data, seal=(f"{labels[a]} {labels[b]}", n)))
 PY
 ```
 
+## Two independent requests
+
+Use both slots when two jobs are ready and the goal is to finish the
+pair sooner. On three fresh pairs, [two callers](results.md#two-clients)
+finished in 10.86 s together and 15.90 s sequentially. Median time from
+dispatch to an individual answer rose from 7.89 to 10.63 s.
+
+<details>
+<summary>Send two separate requests and check all 100 records</summary>
+
+From the repository root, [forward the port](setup.md#remote-clients)
+and wait for both slots. This non-streaming example prints `[50, 50]`
+and elapsed seconds. The timing study used streaming requests.
+
+```sh
+python3 -B - <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import json
+from time import monotonic
+from scripts.client import MODEL, api, health
+
+def fields(items):
+    if sorted(k for k, v in items) != ["n", "square"] or any(type(v) is not int for k, v in items):
+        raise ValueError("Expected two integer fields")
+    return dict(items)
+
+def table(start):
+    prompt = (f"Use integers {start} through {start + 49}. Return only a JSON array in order. "
+              "Each item must have exactly two integer fields, n and square, where square is n*n.")
+    data = api("/v1/chat/completions", dict(
+        model=MODEL, messages=[dict(role="user", content=prompt)],
+        temperature=0, reasoning_effort="low", max_tokens=8192))
+    choice, = data["choices"]
+    rows = json.loads(choice["message"]["content"], object_pairs_hook=fields)
+    expected = [dict(n=i, square=i*i) for i in range(start, start + 50)]
+    if data["model"] != MODEL or choice["finish_reason"] != "stop" or rows != expected:
+        raise ValueError("Incomplete or incorrect table")
+    return len(rows)
+
+if not health()["idle"]:
+    raise SystemExit("Wait for an idle pair.")
+begin = monotonic()
+with ThreadPoolExecutor(max_workers=2) as pool:
+    counts = list(pool.map(table, [5, 75]))
+print(counts, round(monotonic() - begin, 2))
+PY
+```
+
+</details>
+
 ## Repeated turns
 
 Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)
@@ -168,7 +218,9 @@ Go 1.26.4 with the race detector in an offline Linux ARM64 container.
 We saved the two code blocks as implementation and tests without fixes.
 Of 50 low-effort answers, 44 passed, two failed to build, three failed
 their own tests and one stopped early. The third Quality answer failed
-to build. These checks do not affect the board’s score. Passing tests
+to build. We isolated the five build and test failures. Both compiler
+errors reproduced and all three failing tests failed on three more runs.
+These checks do not affect the board’s score. Passing tests
 written by the same model cannot establish full correctness.
 
 To get first-visible and wall times for another run, save its
