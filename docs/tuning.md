@@ -294,16 +294,39 @@ python3 pack/pack_model_1214.py --model-dir "$MODEL" --world-size 2 \
   --all-ranks --dry-run
 ```
 
-Check that the JSON sets `split_experts_bin` to `true` and that
-`experts_bin_est` covers 15,360 experts across 40 layers. If the
-estimate is missing, check for missing weight shards. Verify raw Engram
-shards 47 and 48 separately. The dry run skips those tables.
+On the original 1214 headers, `shards_touched` is **48** and
+`tensors_packable` is **3,921**. Shards 47 and 48 contain projections
+as well as the four embedding tensors the packer leaves external.
+With `split_experts_bin` enabled, `experts_bin_est` reports 15,360
+experts and 138,979,311,616 bytes per rank for the compact expert file.
+
+Check the tokenizer before packing hundreds of GB. With the
+[exporter’s Python dependencies](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/pack/export_engram_hash_1214.py)
+installed, run this in the ds41-fast checkout.
+
+```sh
+(
+  set -eu
+  check=$(mktemp -d)
+  trap 'rm -f "$check/host" "$check/engram_hash_meta_1214.bin" && rmdir "$check"' EXIT
+  c++ -std=c++17 -O2 -I include -I kernels tests/test_engram_exact_host.cpp -o "$check/host"
+  python3 pack/export_engram_hash_1214.py --tokenizer "$MODEL/tokenizer.json" \
+    --out-dir "$check" --self-test --host-test "$check/host"
+  (cd "$check" && echo 'f599529a0e72e25c66644add5b3d7966600246d3c90e3fd2b6f061fc3183dbd7  engram_hash_meta_1214.bin' | sha256sum -c -)
+)
+```
+
+On ARM64 CPU we matched all 48 row IDs in each of 40 cases against the
+Python reference. We also compared all 129,280 token mappings and both
+layers’ hash parameters with ArcFlash for Mia, Plus-Ten and REAP. They
+agree. The file formats differ, so use each engine’s own exporter.
+[Build the 256-expert binary](checkpoints.md#build-for-reap-or-test-fixed-widths)
+before running the map generator on REAP. The 384-expert build rejects it.
 
 Follow the packer guide to build both ranks. Keep the compact expert
 files, run the auxiliary exporter with `--split-engram --cert-int8`,
-then create the tokenizer hash table. Each rank needs its five data
-files and the five shared files listed in the guide. TensorFold’s
-packed tables have a different row layout.
+then create the tokenizer hash table in the pack directory. Each rank
+needs its five data files and the five shared files listed in the guide.
 
 For uncached prompts, set `DS41_PREFIX_PARK=0`, `DS41_PREFIX_INFLIGHT_SHARE=0`
 and `DS41_NVME_KV=0` on both ranks. Enable
