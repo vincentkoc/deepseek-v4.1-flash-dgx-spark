@@ -70,6 +70,39 @@ class TestRebuild(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assemble(40, src, dest, size)
 
+    def test_compare_local_shards(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        mia, reference = root / "mia", root / "reap"
+        name = "model-00001-of-00041.safetensors"
+        parent = model(range(384))
+        target = model(range(128, 384), target=True)
+        for folder, data in ((mia, parent), (reference, target)):
+            folder.mkdir(mode=0o700)
+            (folder / name).write_bytes(data)
+            (folder / name).chmod(0o600)
+        spec = dict(name=name, bytes=len(parent), sha256=hashlib.sha256(parent).hexdigest())
+        lock = {"model": {"files": [spec, {"name": "config.json"}]}}
+        pin = reap.inventory_hash([(name, len(target), hashlib.sha256(target).hexdigest())])
+        self.enterContext(patch.object(reap, "manifest", return_value=lock))
+        self.enterContext(patch.object(reap, "catalog", side_effect=AssertionError("network")))
+        self.enterContext(redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(reap, "SHARDS", pin))
+        before = [reap.identity(p / name) for p in (mia, reference)]
+        self.assertEqual(reap.compare(mia, reference), {"matched_shards": 1})
+        self.assertEqual(before, [reap.identity(p / name) for p in (mia, reference)])
+        self.assertEqual(sorted(root.rglob("*")), sorted([mia, reference, mia / name, reference / name]))
+        # A valid subset may still differ from the published selection.
+        (reference / name).write_bytes(model(range(256), target=True))
+        with self.assertRaisesRegex(ValueError, "release mismatch"):
+            reap.compare(mia, reference)
+        (reference / name).write_bytes(target.replace(b"xy", b"ab", 1))
+        with self.assertRaisesRegex(ValueError, "projected bytes"):
+            reap.compare(mia, reference)
+        (reference / name).write_bytes(target)
+        (mia / name).write_bytes(parent[:-1] + b"x")
+        with self.assertRaisesRegex(ValueError, "wrong Mia"):
+            reap.compare(mia, reference)
+
     def test_only_publish_a_complete_copy(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         src = root / "mia"

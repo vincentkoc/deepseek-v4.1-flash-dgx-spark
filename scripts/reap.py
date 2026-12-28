@@ -1,4 +1,4 @@
-"""Rebuild the 1214 REAP-256E checkpoint from a local Mia pack and public ranges."""
+"""Rebuild REAP-256E from Mia and public ranges, or compare both packs offline."""
 import argparse
 import hashlib
 import json
@@ -82,6 +82,38 @@ def source(path):
     return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb")
 
 
+def from_file(src):
+    return lambda _, start, stop: os.pread(src.fileno(), stop - start, start)
+
+
+def compare(mia, reference):
+    """Match a local REAP release against the projected Mia bytes without a third copy."""
+    check_dir(mia)
+    check_dir(reference)
+    lock = manifest(Path(__file__).with_name("weights.lock.json").read_bytes())["model"]
+    specs = {f["name"]: f for f in lock["files"] if f["name"].endswith(".safetensors")}
+    shards = []
+    for layer, name in enumerate(sorted(specs)):
+        src_path, dst_path = mia / name, reference / name
+        size = checked_file(dst_path)
+        require(size is not None and checked_file(src_path) == specs[name]["bytes"], "missing or truncated shard")
+        before = identity(src_path), identity(dst_path)
+        with source(src_path) as src, source(dst_path) as dst:
+            require(hashlib.file_digest(src, "sha256").hexdigest() == specs[name]["sha256"], "wrong Mia shard")
+            # Header and router reads use pread, leaving the sequential comparison at byte zero.
+            spans = projection(layer, name, from_file(src), from_file(dst), size)
+            actual = hashlib.sha256()
+            for block in parts(spans, src):
+                require(dst.read(len(block)) == block, "projected bytes differ")
+                actual.update(block)
+            require(not dst.read(1), "trailing data")
+        require(before == (identity(src_path), identity(dst_path)), "input changed")
+        shards.append((name, size, actual.hexdigest()))
+        print(f"Compared {layer + 1}/{len(specs)}", file=sys.stderr, flush=True)
+    require(inventory_hash(shards) == SHARDS, "REAP release mismatch")
+    return {"matched_shards": len(shards)}
+
+
 def plan(mia, shards, fetch):
     # Finish every network read before writing any weight shards. Keep just the
     # small target headers, gate rows and source offsets in memory.
@@ -89,10 +121,7 @@ def plan(mia, shards, fetch):
         path = mia / name
         prior = identity(path)
         with source(path) as src:
-            def read(_, start, stop):
-                return os.pread(src.fileno(), stop - start, start)
-
-            spans = list(projection(layer, name, read, fetch, size))
+            spans = list(projection(layer, name, from_file(src), fetch, size))
         require(identity(path) == prior, "input changed")
         yield name, prior, spans, size, expected
 
@@ -138,7 +167,9 @@ def rebuild(mia, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mia", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("path", type=Path, help="new output directory, or existing REAP directory with --compare")
+    parser.add_argument("--compare", action="store_true", help="compare local weight shards without downloads or writes")
     args = parser.parse_args()
     os.umask(0o077)
-    print(json.dumps(rebuild(args.mia.absolute(), args.output.absolute())))
+    action = compare if args.compare else rebuild
+    print(json.dumps(action(args.mia.absolute(), args.path.absolute())))

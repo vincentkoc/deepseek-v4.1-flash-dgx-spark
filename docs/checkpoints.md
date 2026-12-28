@@ -150,6 +150,17 @@ check cannot verify tensor values or GPU execution.
 
 ### Make a REAP copy from Mia
 
+Already have both packs? Compare the 41 pairs of weight shards offline.
+
+```sh
+python3 -I -B scripts/reap.py --compare "$MIA_DIR" "$REAP_DIR"
+```
+
+Point it at the directories containing the shards. It checks both
+sets of pinned hashes and compares the projected bytes in memory.
+Expect about 472 GiB of reads, including a second pass over the Mia
+tensors that REAP keeps. It skips support files and writes no weights.
+
 If you already have the pinned Mia files, [rebuild kryat’s 256-expert pack](../scripts/reap.py)
 in a new directory. Allow **138 GiB of free space**. The script requests
 about **122 MiB** of file data from Hugging Face, plus catalog and HTTP
