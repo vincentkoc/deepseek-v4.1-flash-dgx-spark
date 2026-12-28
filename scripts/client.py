@@ -9,6 +9,8 @@ import sys
 import time
 
 MODEL = "DeepSeek-V4.1-Flash-1214"
+# Tokenized on 1214. These inputs are shared between the two three-sample blocks.
+LOOKUPS = ((11, 2367), (19, 2367), (23, 2370), (31, 2361), (37, 2366), (47, 2366))
 
 
 def api(path, payload=None, *, seal=None):
@@ -89,7 +91,10 @@ def read_seal(stream, expected, tokens, start):
         for choice in part["choices"]:
             if choice["index"] != 0 or stop is not None:
                 raise ValueError("unexpected choice")
-            content = choice.get("delta", {}).get("content")
+            delta = choice.get("delta", {})
+            if any(delta.get(key) for key in ("reasoning", "reasoning_content", "tool_calls")):
+                raise ValueError("expected text only")
+            content = delta.get("content")
             if content:
                 if first is None:
                     first = time.monotonic()
@@ -101,31 +106,43 @@ def read_seal(stream, expected, tokens, start):
     if not usage or stop != "stop" or text.strip() != expected or first is None:
         raise ValueError("incorrect or incomplete retrieval")
     n = usage["prompt_tokens"]
+    out = usage["completion_tokens"]
+    cached = usage["prompt_tokens_details"]["cached_tokens"]
+    reasoning = usage["completion_tokens_details"]["reasoning_tokens"]
     if (type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0
-            or type(n) is not int or abs(n - tokens) > 16 or usage["completion_tokens"] <= 0
-            or usage["prompt_tokens_details"]["cached_tokens"] != 0):
+            or type(n) is not int or abs(n - tokens) > 16 or not 32768 <= n <= 32896
+            or type(out) is not int or not 0 < out <= 64
+            or type(usage["total_tokens"]) is not int or usage["total_tokens"] != n + out
+            or type(cached) is not int or cached != 0 or type(reasoning) is not int or reasoning != 0):
         raise ValueError("need an uncached request with valid TensorFold timing")
     return {"correct": True, "prompt_tokens": n, "output_tokens": usage["completion_tokens"],
             "first_text_ms": round(1000 * (first - start)), "prefill_tokens_per_s": round(n / seconds, 1),
             "total_ms": round(1000 * (time.monotonic() - start))}
 
 
-def bench():
-    rows = 1365
+def bench(index=None):
+    seed, rows = (101, 1365) if index is None else LOOKUPS[index]
+    # Calibrate only the quick check. Changing row counts breaks a paired comparison.
+    salt = 101 if index is None else 32768000 + seed
     for _ in range(4):
-        labels = [hashlib.sha256(f"stock-101-{i}".encode()).hexdigest()[:12] for i in range(rows)]
+        labels = [hashlib.sha256(f"stock-{salt}-{i}".encode()).hexdigest()[:12] for i in range(rows)]
         body = "\n".join(f"box {i:05d} seal {label}" for i, label in enumerate(labels))
         target = rows * 47 // 100
         prompt = (f"Read this warehouse manifest. Record the seal for box {target:05d}.\n{body}\n"
                   f"Return just the 12 lowercase hexadecimal characters of the seal for box {target:05d}.")
         payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
                    "chat_template_kwargs": {"enable_thinking": False}}
+        if prompt.count(labels[target]) != 1:
+            raise ValueError("ambiguous lookup")
         tokens = api("/v1/tokenize", payload)["count"]
         if type(tokens) is int and 32768 <= tokens <= 32896:
-            payload.update(temperature=0, max_tokens=64, seed=101, draft=True,
+            payload.update(temperature=0, max_tokens=64, seed=seed, draft=True,
                            stream=True, stream_options={"include_usage": True})
-            return api("/v1/chat/completions", payload, seal=(labels[target], tokens))
-        if type(tokens) is not int or tokens <= 0:
+            sample = api("/v1/chat/completions", payload, seal=(labels[target], tokens))
+            if index is not None:
+                sample["seed"] = seed
+            return sample
+        if index is not None or type(tokens) is not int or tokens <= 0:
             break
         rows = round(rows * 32816 / tokens)
         if not 100 <= rows <= 16000:
@@ -134,8 +151,11 @@ def bench():
 
 
 if __name__ == "__main__":
-    if socket.gethostname() != sys.argv[1] or os.getuid() != 1000:
+    if len(sys.argv) not in (3, 4) or socket.gethostname() != sys.argv[1] or os.getuid() != 1000:
         raise SystemExit("wrong Spark or user")
-    actions = {"health": health, "bench": bench,
+    index = int(sys.argv[3]) if len(sys.argv) == 4 else None
+    if index is not None and (sys.argv[2] != "bench" or not 0 <= index < len(LOOKUPS)):
+        raise SystemExit("invalid sample")
+    actions = {"health": health, "bench": lambda: bench(index),
                "smoke": lambda: ask("What is 17 + 25? Reply with only the integer.", "42")}
     print(json.dumps(actions[sys.argv[2]]()))

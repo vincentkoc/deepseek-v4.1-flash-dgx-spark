@@ -28,6 +28,15 @@ A short startup request can leave the 4K workspace pending. The
 benchmark checks that both GPUs allocated it and reports `workspace_rows`
 when both succeed.
 
+For a comparison, warm up with `./start.sh bench` and then run
+`./start.sh bench --repeat 6` on each configuration. This uses six
+different 32K manifests in a fixed order. Use `--repeat 3` for a quick
+check on the first three. The final JSON includes every sample and the
+minimum, median and maximum time to first text in milliseconds. A wrong
+answer, cache hit, busy pair or failed rank check cancels the series.
+Compare the same seeds on an idle pair. This measures retrieval latency,
+not sustained decode speed.
+
 If either falls back, stop the pair and run `./prepare.sh` without the
 flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.

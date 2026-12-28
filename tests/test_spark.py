@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -46,6 +47,12 @@ class Transport(unittest.TestCase):
             self.assertIn(f"./{name}.sh", help_text)
             self.assertIn(hint, help_text)
             self.assertNotIn("spark.py", help_text)
+
+    def test_repeat_is_bench_only(self):
+        for args in (["status", "--repeat", "3"], ["bench", "--repeat", "2"]):
+            run = subprocess.run([spark.HERE.parent / "start.sh", *args], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("--repeat", run.stderr)
 
     def test_ssh_quoting_and_noninteractive_sudo(self):
         with mock.patch("spark.sys.stdin.isatty", return_value=False), mock.patch("spark.subprocess.run") as run:
@@ -98,8 +105,9 @@ class Transport(unittest.TestCase):
         def delta(text=None, stop=None):
             return event(choices=[dict(index=0, delta=dict(content=text), finish_reason=stop)])
 
-        def usage(cache=0, seconds=10):
-            return event(usage=dict(prompt_tokens=32800, completion_tokens=8,
+        def usage(cache=0, seconds=10, reasoning=0, total=32808):
+            return event(usage=dict(prompt_tokens=32800, completion_tokens=8, total_tokens=total,
+                                    completion_tokens_details=dict(reasoning_tokens=reasoning),
                                     prompt_tokens_details=dict(cached_tokens=cache)),
                          tensorfold=dict(prefill_seconds=seconds))
 
@@ -109,11 +117,17 @@ class Transport(unittest.TestCase):
             stats = client.read_seal(chunks + [usage(), done], "testseal", 32800, 1)
         self.assertEqual(stats, dict(correct=True, prompt_tokens=32800, output_tokens=8, first_text_ms=10000,
                                      prefill_tokens_per_s=3280, total_ms=10200))
-        for tail in ([usage()], [done], [usage(1), done], [usage(seconds=0), done], [usage(), usage(), done]):
+        for tail in ([usage()], [done], [usage(1), done], [usage(seconds=0), done], [usage(), usage(), done],
+                     [usage(reasoning=1), done], [usage(total=32800), done], [usage(cache=False), done],
+                     [event(model="other"), usage(), done]):
             with self.assertRaises(ValueError):
                 client.read_seal(chunks + tail, "testseal", 32800, 1)
         with self.assertRaises(ValueError):
             client.read_seal(chunks + [usage(), done], "wrong", 32800, 1)
+        for key in ("reasoning_content", "tool_calls"):
+            extra = event(choices=[dict(index=0, delta={key: "hidden"})])
+            with self.assertRaises(ValueError):
+                client.read_seal([extra] + chunks + [usage(), done], "testseal", 32800, 1)
 
     def test_bench_uses_tokenizer_before_generation(self):
         with mock.patch("client.api", side_effect=[{"count": 28000}, {"count": 32806}, {"correct": True}]) as api:
@@ -125,6 +139,21 @@ class Transport(unittest.TestCase):
         self.assertEqual(tokens, 32806)
         with mock.patch("client.api", return_value={"count": 1}), self.assertRaises(ValueError):
             client.bench()
+
+    def test_paired_inputs_are_fixed(self):
+        digest = hashlib.sha256()
+        for index, seed in enumerate((11, 19, 23, 31, 37, 47)):
+            with mock.patch("client.api", side_effect=[{"count": 32800}, {"correct": True}]) as api:
+                self.assertEqual(client.bench(index)["seed"], seed)
+            payload = api.call_args.args[1]
+            self.assertEqual(payload["seed"], seed)
+            for value in (payload["messages"][0]["content"], api.call_args.kwargs["seal"][0]):
+                digest.update(hashlib.sha256(value.encode()).hexdigest().encode())
+        # Anchor the order, all six prompts and their exact answers to the tokenizer run.
+        self.assertEqual(digest.hexdigest(), "11ae8207d08c5bcf7d740cc6d7f2884c2f61478787d4bda4e9e77618b4c5e5fd")
+        with mock.patch("client.api", return_value={"count": 28000}) as api, self.assertRaises(ValueError):
+            client.bench(0)
+        api.assert_called_once()
 
     def test_health_requires_explicit_idle(self):
         for live, idle in (({}, False), (dict(connections=1, waiting=0), False),
@@ -190,13 +219,16 @@ class TwoSparks(unittest.TestCase):
             self.units[i] = None
             self.events.append((host, "stop"))
 
-    def client(self, host, action):
+    def client(self, host, action, *args):
         self.assertEqual(host, HOSTS[0])
         if action == "health":
             return dict(ready=True, idle=self.idle)
         self.events.append((host, action))
         if action == "smoke":
             self.engram = list(self.after_inference)
+        if action == "bench" and args:
+            i = int(args[0])
+            return dict(correct=True, first_text_ms=(30, 10, 20, 40, 50, 60)[i], seed=client.LOOKUPS[i][0])
         return dict(correct=True)
 
     def test_open_tables_on_first_inference(self):
@@ -227,6 +259,29 @@ class TwoSparks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "idle, verified"):
             spark.status(HOSTS, True)
         spark.stop(HOSTS)
+
+    def test_series_rechecks_pair_between_requests(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        for count, middle in ((3, 20), (6, 35)):
+            self.events.clear()
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                spark.status(HOSTS, True, count)
+            result = json.loads(log.getvalue().splitlines()[-1])
+            self.assertEqual([s["seed"] for s in result["samples"]], [11, 19, 23, 31, 37, 47][:count])
+            self.assertEqual(result["first_text_ms"], dict(min=10, median=middle, max=count * 10))
+            for host in HOSTS:
+                self.assertEqual(self.events.count((host, "status")), count + 1)
+
+        def interrupted(host, action, *args):
+            if action == "bench" and args == ("1",):
+                self.idle = False
+            return self.client(host, action, *args)
+
+        with mock.patch("spark.client", side_effect=interrupted), contextlib.redirect_stdout(io.StringIO()) as log:
+            with self.assertRaisesRegex(ValueError, "became busy"):
+                spark.status(HOSTS, True, 3)
+        self.assertNotIn("first_text_ms", log.getvalue())
 
     def test_transport_or_busy_blocks_warmup(self):
         spark.prepare(HOSTS, "", False)
