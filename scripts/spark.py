@@ -313,11 +313,16 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    prep = commands.add_parser("prepare")
+    prep = commands.add_parser("prepare", prog="./prepare.sh",
+                               description="Set both SSH aliases in local.toml. Run ./prepare.sh --check first.")
     prep.add_argument("--prefill-4k", action="store_true", help="build for 4,096-row prompt processing")
     prep.add_argument("--check", action="store_true", help="check prerequisites only")
-    commands.add_parser("start").add_argument("mode", nargs="?", choices=("status", "restart", "bench"))
-    commands.add_parser("stop")
+    launch = commands.add_parser("start", prog="./start.sh",
+                                 description="Start the prepared pair and verify the first reply.")
+    launch.add_argument("mode", nargs="?", choices=("status", "restart", "bench"),
+                        help="Check both ranks and the API (status), restart an idle pair (restart) "
+                             "or time one uncached 32K lookup (bench).")
+    commands.add_parser("stop", prog="./stop.sh", description="Stop an idle pair, leader first.")
     args = parser.parse_args()
     path = HERE.parent / "local.toml"
     require(path.is_file(), "copy scripts/local.example.toml to local.toml and set both hosts")

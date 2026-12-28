@@ -39,10 +39,13 @@ class Transport(unittest.TestCase):
             self.assertFalse(list(Path(directory).iterdir()))
 
     def test_shell_entry_points(self):
-        for name in ("prepare", "start", "stop"):
+        hints = {"prepare": "local.toml", "start": "32K", "stop": "idle"}
+        for name, hint in hints.items():
             cmd = spark.HERE.parent / (name + ".sh")
             help_text = subprocess.check_output([cmd, "--help"], cwd=spark.HERE, text=True)
-            self.assertIn(name, help_text)
+            self.assertIn(f"./{name}.sh", help_text)
+            self.assertIn(hint, help_text)
+            self.assertNotIn("spark.py", help_text)
 
     def test_ssh_quoting_and_noninteractive_sudo(self):
         with mock.patch("spark.sys.stdin.isatty", return_value=False), mock.patch("spark.subprocess.run") as run:
