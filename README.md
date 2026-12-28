@@ -13,6 +13,26 @@ with Mia's matching patches. The first profile keeps all experts, enables
 DSpark and uses two slots, a 131,072-token context and a 262,144-token
 shared pool. It targets text and tools.
 
+## Start here
+
+Use two Linux arm64 hosts with a single GB10 GPU each, CUDA 13,
+a matched RoCE v2 link and local NVMe. The service profile assumes a
+standard first user with UID and GID 1000, a home directory on the root
+volume, systemd with transient units, and Linux support for unnamed
+temporary files. It needs 110 GiB of available memory on **each** host
+at launch. Free the GPUs before starting.
+
+1. [Stage the weights](#stage-the-weights) once on the leader.
+2. [Build TensorFold and NCCL](BUILD.md) once in an offline arm64 container.
+3. [Install, test the link and distribute the model](RUNTIME.md). Build
+   both ranks' kernels, pack Engram and verify the four tables.
+4. [Start the two services and try a completion](SERVICE.md). Only the
+   leader serves requests. Use an SSH forward for remote clients.
+
+The controller uses Python 3.11+, Bash 4.3+, Git and OpenSSH. Keep a copy
+of the same recipe revision on each host. No password, private key or
+machine-specific settings file belongs in the checkout.
+
 ## Stage the weights
 
 Start on the leader with Python 3.11 or newer on Linux. Use a local NVMe
