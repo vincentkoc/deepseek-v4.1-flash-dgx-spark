@@ -94,13 +94,24 @@ total are client times. Prefill is the engine's input processing time.
 
 ## Headless restart
 
-The first cold launch took 569 seconds. After rebooting each host once,
-we started the pair manually with prepared weights. The successful
-attempt took **191 seconds** from follower start confirmation to the
-first correct answer. An earlier launch had already loaded the weights,
-so these timings cannot isolate the benefit of the cache.
+Allow about ten minutes for the first load. The original 2K launch took
+569 seconds from starting the controller to confirming health and model ID.
 
-Both ranks reported local Engram reads after that first request.
+For later starts we measured from confirmation of the follower start to
+the first correct answer. These timings exclude preflight.
+
+| Prefill batch | Prepared weights | Seconds |
+| --- | --- | ---: |
+| 2K after both hosts rebooted | Reused | 191 |
+| 4K first service start | Created | 537 |
+| 2K service restart | Reused | 191 |
+| 4K service restart | Reused | 199 |
+
+An earlier attempt had already loaded weights before the successful
+post-reboot start. These individual runs had different cache histories.
+Use them to plan downtime.
+
+Both ranks reported local Engram reads after the warmup request.
 Tool arguments, Messages, reasoning and cancellation passed. Two edits
 ran concurrently and both matched the expected output.
 
