@@ -4,7 +4,65 @@ Use one arm64 build and share the checked result. Keep both rank launchers on th
 same revision and the same [engine settings](engine_config.py). These steps stage a
 text model. They do not start a web service or change a firewall.
 
-## Prepare the inputs
+## Build commands
+
+Use a Linux arm64 builder with Docker, Bash 4.3+, Python 3.11+, Git, curl
+and jq. Choose an absolute `work` directory outside this checkout on local
+storage with at least 12 GiB free for sources, temporary verification and
+outputs. The larger model budget is separate. Create a fresh directory
+and stage the pinned image before going offline.
+
+```bash
+set -euo pipefail
+umask 077
+work="$HOME/spark-1214-build"
+mkdir -m 700 "$work"
+inputs="$work/inputs"
+artifacts="$work/out"
+mkdir -m 700 "$artifacts"
+docker pull --platform linux/arm64 "$(jq -er .base runtime.lock.json)"
+python3 -I -B sources.py "$inputs"
+python3 -I -B engine_config.py "$inputs/mia/scripts/config.sh" >"$artifacts/engine.json"
+python3 -I -B bundle.py "$inputs" "$artifacts/engine-input.tar.gz" >"$artifacts/engine-input.sha"
+python3 -I -B bundle.py --nccl "$inputs" "$artifacts/nccl-input.tar.gz" >"$artifacts/nccl-input.sha"
+```
+
+[sources.py](sources.py) fetches public snapshots, checks both patch
+lists before applying them and pins the grammar tag. The 134 Mia patches
+are numbered through 0135. The pinned stack skips 0089. The final
+[bundle checks](bundle.py) cover the patched trees and compiler inputs.
+Use an empty path for another attempt. For existing exports or a custom
+mirror, see [manual input preparation](#manual-input-preparation).
+
+The next four commands run serially on the builder. [offline.py](offline.py)
+uses private, sealed inputs and a separate network-disabled container
+per step. The last step reads only `config.json` and `tokenizer.json` from
+the leader's verified [model directory](README.md#stage-the-weights).
+Set `model` to that directory or a private copy of those two files.
+
+```bash
+read -r engine_in _ <"$artifacts/engine-input.sha"
+read -r nccl_in _ <"$artifacts/nccl-input.sha"
+model="$HOME/models/deepseek-1214/model"
+python3 -I -B offline.py engine "$artifacts/engine-input.tar.gz" "$engine_in" "$artifacts" >"$artifacts/engine-build.json"
+python3 -I -B offline.py collectives "$artifacts/nccl-input.tar.gz" "$nccl_in" "$artifacts" >"$artifacts/collectives-build.json"
+engine="$artifacts/$(jq -er .file "$artifacts/engine-build.json")"
+engine_sha=$(jq -er .sha256 "$artifacts/engine-build.json")
+python3 -I -B offline.py aot "$engine" "$engine_sha" "$artifacts" \
+    --flags "$artifacts/engine.json" >"$artifacts/aot-build.json"
+aot="$artifacts/$(jq -er .file "$artifacts/aot-build.json")"
+aot_sha=$(jq -er .sha256 "$artifacts/aot-build.json")
+python3 -I -B offline.py assets "$engine" "$engine_sha" "$artifacts" \
+    --flags "$artifacts/engine.json" --model "$model" --aot "$aot" "$aot_sha" >"$artifacts/assets-build.json"
+```
+
+Keep the three final receipts `engine-build.json`, `collectives-build.json`
+and `assets-build.json` separately from the archives. Copy the archives
+identified by their `file` fields to both hosts for [installation](RUNTIME.md).
+Keep the generated `engine.json` for both service configurations. The AOT
+archive is an intermediate result. The full assets archive includes it.
+
+## Manual input preparation
 
 Start with an empty, private scratch directory outside source control. Check
 space and bandwidth on the controller and on each receiving volume first.
@@ -44,12 +102,12 @@ Run these from the recipe directory. Choose fresh output filenames.
 
 ```sh
 umask 077
-python3 -I -B bundle.py "$inputs" "$artifacts/engine.tar.gz"
-python3 -I -B bundle.py --nccl "$inputs" "$artifacts/nccl.tar.gz"
+python3 -I -B bundle.py "$inputs" "$artifacts/engine-input.tar.gz"
+python3 -I -B bundle.py --nccl "$inputs" "$artifacts/nccl-input.tar.gz"
 python3 -I -B engine_config.py "$inputs/mia/scripts/config.sh" >"$artifacts/engine.json"
 ```
 
-## Compile
+## How compilation works
 
 Use the locked arm64 NVIDIA image. Run the two builds serially as an
 unprivileged user in a disposable container, with its own network and IPC
@@ -75,8 +133,9 @@ tar -czf - --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C /work r
 
 Check exit status, exact archive digest at both destinations, member paths,
 types, sizes and the internal `SHA256SUMS`. Keep the two releases separate,
-read-only and private. Use `/opt/tensorfold` for the engine and `/opt/collectives`
-for the additional library. Preserve the upstream licenses. Do not install
+read-only and private. Paths starting with `/opt` below are container
+paths. [The native launcher](rank_runtime.py) uses the verified release
+paths under the user's model directory. Preserve the upstream licenses. Do not install
 either over a system library.
 
 ## Restrict the direct link

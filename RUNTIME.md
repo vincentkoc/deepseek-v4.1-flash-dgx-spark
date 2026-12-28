@@ -11,13 +11,23 @@ On each host use a private directory on the root NVMe volume.
 Create the follower's empty directory with `mkdir -p -m 700 "$HOME/models/deepseek-1214"`.
 Use mode 0600 for input archives. Copy the two
 verified releases there as `release-<sha256>.tar.gz`. Take the exact digest
-and byte count of each from the independent build receipt. Run as UID 1000.
+and byte count of each from the independent build receipt. Run as UID 1000. Set `artifacts` to the private directory with the builder's
+JSON receipts. The engine and library archives start with `release-`. The
+final assets archive starts with `assets-`.
 
 ```sh
 umask 077
 root="$HOME/models/deepseek-1214"
+engine_sha=$(jq -er .sha256 "$artifacts/engine-build.json")
+engine_bytes=$(jq -er .bytes "$artifacts/engine-build.json")
+nccl_sha=$(jq -er .sha256 "$artifacts/collectives-build.json")
+nccl_bytes=$(jq -er .bytes "$artifacts/collectives-build.json")
+assets_sha=$(jq -er .sha256 "$artifacts/assets-build.json")
+assets_bytes=$(jq -er .bytes "$artifacts/assets-build.json")
 python3 -I -B release.py "$root" engine "$engine_sha" "$engine_bytes"
 python3 -I -B release.py "$root" collectives "$nccl_sha" "$nccl_bytes"
+python3 -I -B release.py "$root" assets "$assets_sha" "$assets_bytes"
+python3 -I -B release.py "$root" assets "$assets_sha" "$assets_bytes" --verify
 python3 -I -B release.py "$root" engine "$engine_sha" "$engine_bytes" --verify
 python3 -I -B release.py "$root" collectives "$nccl_sha" "$nccl_bytes" --verify
 ```
@@ -95,8 +105,10 @@ python3 -I -B stage.py "$root" --group model --verify
 
 ## Prepare shared kernels and rank-local tables
 
-Use the build image and the environment from `engine_config.py` on the
-leader. Run each script inside a fresh non-root container using the
+If you completed [the four build steps](BUILD.md#build-commands) and
+installed the resulting assets above, go straight to **packing the tables**.
+For manual asset builds, use the build image and the environment from
+`engine_config.py`. Run each script inside a fresh non-root container using the
 [offline build restrictions](BUILD.md). Use `runc`, no network, no GPU,
 no host mounts, and executable tmpfs at `/work` (16 GiB) and
 `/opt/tensorfold` (1 GiB). Add 6 GiB at `/assets` and 512 MiB at `/tmp`.
@@ -114,6 +126,7 @@ hash the complete output before using it.
    `$root/assets-<sha256>.tar.gz`. Run `release.py` with kind `assets`
    and verify it as above. The intermediate `aot` archive is insufficient.
 
+**Packing the tables** requires all five official inputs on the leader.
 Wait for the leader's download to finish, verify both groups and confirm
 room for **both** packed ranks. Keep the source shards on the leader.
 
