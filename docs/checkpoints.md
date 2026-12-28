@@ -103,6 +103,31 @@ tensors in each final plan. `Plan.bytes()` counts the weights. Budget
 separately for the KV pool, kernels and workspace. A header check
 cannot verify tensor values or GPU execution.
 
+### Make a REAP copy from Mia
+
+If you already have the pinned Mia files, [rebuild kryat’s 256-expert pack](../scripts/reap.py)
+in a new directory. Allow **138 GiB of free space**. The script requests
+about **122 MiB** of file data from Hugging Face, plus catalog and HTTP
+overhead. It reuses local experts, the draft and five support files.
+
+```sh
+python3 -I -B scripts/reap.py "$MIA_DIR" "$WORK/reap"
+```
+
+Use absolute paths and private directories you own. The input stays
+unchanged. The script reads the target headers, index, config and
+router rows before writing weights. It matches each row and both
+biases to a unique original slot. For each output tensor, it then
+copies the corresponding bytes in the order the new header specifies.
+
+We checked the source offsets for all 131,017 target tensors and tested
+the copy on synthetic weights. Full data verification on the Sparks
+is pending. The script publishes `$WORK/reap/model` only after all 41
+shards and seven support files match the pinned hashes. It uses
+[kryat’s selection](https://huggingface.co/kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw/tree/3c36b03fb951ac360c862c2aeeb808341bc3e94e).
+It does not calibrate a new selection. Keep the packed Engram tables
+separate and rebuild the engine for 256 experts.
+
 ### Build for REAP or test fixed widths
 
 The stock ArcFlash build expects 384 experts. For the 256-expert

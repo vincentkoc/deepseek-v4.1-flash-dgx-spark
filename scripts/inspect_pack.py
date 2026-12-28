@@ -166,7 +166,18 @@ def uniform_layers(widths, experts):
     return counts
 
 
-def probe(name, known, routers=False, rows=None, *, headers=False):
+def read_header(read, name):
+    prefix = read(name, 0, 8)
+    size = int.from_bytes(prefix, "little")
+    require(len(prefix) == 8 and 0 < size <= 3 << 20, "header budget")
+    raw = read(name, 8, 8 + size)
+    require(len(raw) == size, "short header")
+    keys = json.loads(raw)
+    keys.pop("__metadata__", None)
+    return prefix + raw, keys
+
+
+def catalog(name):
     repo, revision = PACKS[name]
     client = build_opener(ProxyHandler({}), PublicRedirect())
     url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
@@ -187,6 +198,11 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
                    size, start, end, threading.Event())
         return out.getvalue()
 
+    return files, fetch
+
+
+def probe(name, known, routers=False, rows=None, *, headers=False):
+    files, fetch = catalog(name)
     weights = json.loads(fetch(INDEX))["weight_map"]
     result = inspect(json.loads(fetch("config.json")), weights, files, known)
     # One representative expert shard by default. The first eight bytes give the JSON header length.
@@ -204,25 +220,22 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
     widths = {}
     for path, layers in shards.items():
         require(re.fullmatch(r"[\w-]+\.safetensors", path), "unexpected shard name")
-        size = int.from_bytes(fetch(path, 0, 8), "little")
-        require(0 < size <= 3 << 20, "header budget")
-        header = json.loads(fetch(path, 8, 8 + size))
-        header.pop("__metadata__", None)
+        raw, header = read_header(fetch, path)
         require(header.keys() == {k for k, shard in weights.items() if shard == path}
-                and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - 8 - size,
+                and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - len(raw),
                 "sample disagrees with index or length")
         check_routers(header, result["experts"], layers)
         if headers:
             count_payload(header, result["payload_bytes"], widths)
         if rows is not None:
             for layer in layers:
-                gate = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
+                gate = fingerprints(fetch, path, len(raw), header, layer, result["experts"])
                 # Keep only the two sample headers until we know the original expert IDs.
-                read = partial(expert, fetch, path, 8 + size, header, layer) if layer in SAMPLES else None
+                read = partial(expert, fetch, path, len(raw), header, layer) if layer in SAMPLES else None
                 rows[layer] = gate, read
     if headers and result["backbone"] != "native":
         result["uniform_layers"] = uniform_layers(widths, result["experts"])
-    result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers or headers else 0)
+    result.update(name=name, revision=PACKS[name][1], headers=len(shards), routers=40 if routers or headers else 0)
     return result
 
 
