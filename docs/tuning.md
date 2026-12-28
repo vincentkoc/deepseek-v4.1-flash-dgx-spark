@@ -32,6 +32,40 @@ If either falls back, stop the pair and run `./prepare.sh` without the
 flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.
 
+## Two questions about one document
+
+If one caller needs both answers now, send the document once. Our
+[32K test](results.md#two-questions-about-one-document) took **11.50 s**
+to get both answers, down from 22.69 s with two parallel requests.
+Keep separate requests for different callers, permissions or deadlines.
+
+Run this smaller example from the repository root with the leader's
+[port forwarded](setup.md#remote-clients). It checks both codes in order
+and fails if the server reports cached input. Look for `'correct': True`
+and about 8,200 prompt tokens.
+
+```sh
+python3 -B - <<'PY'
+import hashlib
+from scripts.client import MODEL, api, health
+
+if not health()["idle"]:
+    raise SystemExit("Wait for an idle pair.")
+seed, rows = 11, 586
+labels = [hashlib.sha256(f"stock-{seed}-{i}".encode()).hexdigest()[:12] for i in range(rows)]
+a, b = rows * 31 // 100, rows * 71 // 100
+body = "\n".join(f"box {i:05d} seal {code}" for i, code in enumerate(labels))
+prompt = (f"Look up the requested seal codes in this warehouse manifest.\n{body}\n"
+          f"Return only the seals for boxes {a:05d} and {b:05d} in that order, separated by one space.")
+data = dict(model=MODEL, messages=[dict(role="user", content=prompt)],
+            chat_template_kwargs=dict(enable_thinking=False))
+n = api("/v1/tokenize", data)["count"]
+data.update(temperature=0, seed=seed, max_tokens=64, draft=True,
+            stream=True, stream_options=dict(include_usage=True))
+print(api("/v1/chat/completions", data, seal=(f"{labels[a]} {labels[b]}", n)))
+PY
+```
+
 ## Repeated turns
 
 Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)

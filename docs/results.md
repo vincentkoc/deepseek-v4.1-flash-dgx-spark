@@ -6,7 +6,7 @@ a 262,144-token pool and local Engram tables. Unless a section says
 otherwise, tests used 2K prefill, full routing and no saved sessions.
 Thinking was off for the speed tests.
 
-[4K prefill](#4k-prefill) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
+[4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
 
 ## New prose
 
@@ -98,6 +98,61 @@ total are client times. Prefill is the engine's input processing time.
 After restoring full routing with 4K prefill, we repeated the near-limit
 lookup with 122,923 uncached input tokens. The answer matched. First text
 took 44.835 s in this single run.
+
+## Two questions about one document
+
+On 4K prefill, asking for both seal codes in one response nearly halved
+the wait. We sent the same document twice in the other two cases.
+The saving came from reading less input. The engine settings stayed fixed.
+
+| Input per document | Two sequential requests | Two parallel requests | One request |
+| --- | ---: | ---: | ---: |
+| 8K · six documents | 6.127 (5.983–6.148) | 6.097 (6.012–7.445) | **3.234 (3.104–4.484)** |
+| 32K · three new documents | 22.703 (22.701–22.818) | 22.693 (22.598–23.275) | **11.498 (11.492–12.252)** |
+
+Seconds until both answers arrived, median (min–max). All **54 answers**
+matched in 45 uncached requests. At 32K the median input per pair fell
+from 65,622 to 32,823 tokens. Even the slowest combined request beat the
+fastest split pair in each group. The sample is small and covers exact
+lookups with short answers. [Run an 8K example](tuning.md#two-questions-about-one-document).
+
+<details>
+<summary>Repeat the comparison</summary>
+
+Use the example's generator with the following seeds and row counts.
+For 32K, ask for the row at 83% first and the row at 17% second.
+Use integer division. For the split test, end each prompt with
+`Return only the seal for box {i:05d}.` Both questions use the same seed.
+Start timing before submitting either request and stop after both streams
+finish. Include queue time. Exclude prompt construction and token counting.
+
+```text
+seed   rows   order (S sequential, P parallel, C combined)
+  11    586   SPC
+  19    596   PCS
+  23    590   CSP
+  31    593   CPS
+  37    596   PSC
+  47    586   SCP
+  59   2364   SPC
+  67   2371   PCS
+  73   2363   CSP
+```
+
+For the input size check, tokenize the prompt for each request.
+Compare the full answer to the expected code or ordered pair, allowing
+one trailing newline. Require zero cached and reasoning tokens.
+
+</details>
+
+### When the tasks differ
+
+We also paired a 223-token edit with an independent 8K lookup.
+Across six trials per schedule, all 36 answers matched. Giving the
+edit a 50 ms lead cut its median time from 3.218 s to 2.874 s,
+but the ranges overlapped. Finishing the edit first took 1.651 s
+for the edit and raised the worst lookup time from 5.770 s to
+6.924 s. That exceeded our 10% limit. We kept the scheduler unchanged.
 
 ## Expert routing
 
