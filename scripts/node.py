@@ -60,8 +60,13 @@ def link(interface):
 
 def runtime_checks(log):
     events = {json.loads(line[7:])["event"] for line in log.splitlines() if line.startswith("tf1214 ")}
-    return {"roce": {"native-ib", "native-adapter", "tp-roce", "roce-gid"} <= events,
+    checks = {"roce": {"native-ib", "native-adapter", "tp-roce", "roce-gid"} <= events,
             "engram": bool(events.intersection({"engram-uring", "engram-read"}))}
+    if "prefill-4k-fallback" in events:
+        checks["prefill"] = "fallback"
+    elif "prefill-4k-workspace" in events:
+        checks["prefill"] = "4k"
+    return checks
 
 
 def status(prove=False):
@@ -115,13 +120,16 @@ def inspect_host(interface, leader, preparing):
     return dict(**link(interface), home=str(Path.home()), key=key.exists(), free_gib=disk >> 30)
 
 
-def build():
+def build(prefill_4k):
     # Stage and verify all weights before packing or distributing anything.
     stage.run(ROOT, WEIGHTS, stage.GROUPS, False, 4)
-    receipt = ROOT / ("build-" + rank_unit.PROFILE[:16] + ".json")
+    profile = rank_unit.PROFILE_4K if prefill_4k else rank_unit.PROFILE
+    receipt = ROOT / ("build-" + profile[:16] + ".json")
     if receipt.exists():
         private(receipt)
         result = json.loads(receipt.read_bytes())
+        raw = json.dumps(result["flags"], sort_keys=True, separators=(",", ":")).encode()
+        require(hashlib.sha256(raw).hexdigest() == profile, "cached build profile mismatch")
         for kind in KINDS:
             item = result["releases"][kind]
             path = archive(kind, item)
@@ -135,7 +143,7 @@ def build():
         scratch = Path(directory)
         inputs = scratch / "inputs"
         sources.fetch(inputs)
-        flags = engine_config.render((inputs / "mia/scripts/config.sh").read_bytes())
+        flags = engine_config.render((inputs / "mia/scripts/config.sh").read_bytes(), prefill_4k=prefill_4k)
         artifacts = {}
         for kind in ("engine", "collectives", "aot", "assets"):
             print("Building", kind, flush=True)

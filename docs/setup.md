@@ -81,6 +81,7 @@ Close the forward with Ctrl-C when finished.
 | --- | --- |
 | Busy GPU or low memory | Wait for the other workload to exit, then run `./prepare.sh --check` again. |
 | No matching link | Check both IPv4 prefixes, cable state, interface selection and RoCE v2 GID. |
+| Missing 4K workspace or 2K fallback | [Check the prefill settings](tuning.md#long-prompts). Stop the pair before rebuilding. |
 | Missing kernel coverage | Check that the compiled kernels and both rank manifests came from the same build and settings. Preparation stops if either rank is missing a required variant. |
 | Slow first start | Watch the journal below. Subsequent starts can reuse prepared images. |
 | SSH interrupted | Run `./start.sh status` from the original checkout. An owned follower can be stopped with `./stop.sh` if the leader never started. |

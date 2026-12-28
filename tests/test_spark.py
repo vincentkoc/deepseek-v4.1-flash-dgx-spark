@@ -74,6 +74,9 @@ class Transport(unittest.TestCase):
         boot = ("native-ib", "native-adapter", "tp-roce", "roce-gid", "buffers", "engram-sharded")
         self.assertEqual(node.runtime_checks(journal(*boot)), dict(roce=True, engram=False))
         self.assertEqual(node.runtime_checks(journal("engram-uring")), dict(roce=False, engram=True))
+        good = (*boot, "prefill-4k-workspace")
+        self.assertEqual(node.runtime_checks(journal(*good))["prefill"], "4k")
+        self.assertEqual(node.runtime_checks(journal(*good, "prefill-4k-fallback"))["prefill"], "fallback")
         for read in ("engram-read", "engram-uring"):
             self.assertEqual(node.runtime_checks(journal(*boot, read)), dict(roce=True, engram=True))
 
@@ -157,7 +160,8 @@ class TwoSparks(unittest.TestCase):
                 raise ValueError("already running")
             return self.nodes[i]
         if action == "build":
-            return dict(flags={}, releases={k: dict(sha256="a" * 64, bytes=100) for k in node.KINDS})
+            flags = {"TF_DSV41_PF_4K": "1"} if args == (True,) else {}
+            return dict(flags=flags, releases={k: dict(sha256="a" * 64, bytes=100) for k in node.KINDS})
         if action == "pack":
             return [[dict(name=f"engram-l{layer}-r{rank}of2.bin", sha256="c" * 64)
                      for layer in (1, 14)] for rank in (0, 1)]
@@ -199,6 +203,27 @@ class TwoSparks(unittest.TestCase):
         self.assertEqual(self.events[-5:], [(HOSTS[0], "status"), (HOSTS[1], "status"), (HOSTS[0], "smoke"),
                                            (HOSTS[0], "status"), (HOSTS[1], "status")])
         self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
+
+    def test_opt_in_benchmark_requires_both_workspaces(self):
+        spark.prepare(HOSTS, "", False, prefill_4k=True)
+        spark.start(HOSTS, "")
+        with self.assertRaisesRegex(ValueError, "4K workspace"):
+            spark.status(HOSTS, True)
+        self.units[0]["prefill"] = "4k"
+        with self.assertRaisesRegex(ValueError, "spark-b has no 4K workspace"):
+            spark.status(HOSTS, True)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            spark.status(HOSTS, False)
+        self.assertIn("spark-a active, 4K workspace ready", log.getvalue())
+        self.assertIn("spark-b active, 4K workspace pending", log.getvalue())
+        self.units[1]["prefill"] = "4k"
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            spark.status(HOSTS, True)
+        self.assertEqual(json.loads(log.getvalue().splitlines()[-1])["workspace_rows"], 4096)
+        self.units[1]["prefill"] = "fallback"
+        with self.assertRaisesRegex(ValueError, "idle, verified"):
+            spark.status(HOSTS, True)
+        spark.stop(HOSTS)
 
     def test_transport_or_busy_blocks_warmup(self):
         spark.prepare(HOSTS, "", False)

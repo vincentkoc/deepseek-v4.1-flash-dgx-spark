@@ -133,13 +133,14 @@ def inspect_pair(hosts, nic, preparing):
     return nodes
 
 
-def prepare(hosts, nic, check):
+def prepare(hosts, nic, check, prefill_4k=False):
     nodes = inspect_pair(hosts, nic, True)
     if check:
         return
     leader = hosts[0]
     print("1/4  Verify weights and build TensorFold on the leader.", flush=True)
-    build = call(leader, "build")
+    build = call(leader, "build", prefill_4k)
+    require((build["flags"].get("TF_DSV41_PF_4K") == "1") == prefill_4k, "unexpected prefill profile")
     releases = build["releases"]
     print("2/4  Install and check both copies of the runtime.", flush=True)
     for kind in ("engine", "collectives", "assets"):
@@ -173,7 +174,7 @@ def prepare(hosts, nic, check):
                       for i, rank in enumerate(ranks)))
     if not nodes[0]["key"]:
         rank_key.create(*hosts)
-    save("pair.json", dict(hosts=hosts, ranks=ranks))
+    save("pair.json", dict(hosts=hosts, ranks=ranks, prefill_4k=prefill_4k))
     print("Prepared. Run ./start.sh")
 
 
@@ -220,11 +221,15 @@ def stop(hosts):
     print("Both ranks stopped.")
 
 
-def verify_ranks(hosts, activation, *, after_request):
+def verify_ranks(hosts, activation, *, after_request, benchmark=False):
     for i, host in enumerate(hosts):
         unit = call(host, "status", True)
         owned(unit, activation, i)
         require(unit["roce"], f"{host} has no native RoCE evidence")
+        if activation.get("prefill_4k"):
+            require(unit.get("prefill") != "fallback", f"{host} fell back to 2K prefill")
+            if benchmark:
+                require(unit.get("prefill") == "4k", f"{host} has no 4K workspace evidence")
         if after_request:
             require(unit["engram"], f"{host} has no local Engram reads after inference")
 
@@ -240,7 +245,8 @@ def start(hosts, nic):
         call(host, "verify", rank["digest"])
         commands.append(rank_unit.service_argv(Path(node["home"]) / "models/deepseek-1214", rank["digest"]))
     label = "DeepSeek-1214-" + secrets.token_hex(16)
-    activation = dict(hosts=hosts, description=label, units=[None, None], digests=[c[-1] for c in commands])
+    activation = dict(hosts=hosts, description=label, units=[None, None], digests=[c[-1] for c in commands],
+                      prefill_4k=pair.get("prefill_4k", False))
     save("active.json", activation)
     try:
         for i in (1, 0):
@@ -280,8 +286,14 @@ def status(hosts, bench):
             print(host, "stopped")
             continue
         owned(unit, activation, i)
-        if unit["roce"] and unit["engram"]:
-            print(host, "active")
+        if unit.get("prefill") == "fallback":
+            verified = False
+            print(host, "using 2K prefill after a 4K allocation failure")
+        elif unit["roce"] and unit["engram"]:
+            detail = ""
+            if activation.get("prefill_4k"):
+                detail = ", 4K workspace ready" if unit.get("prefill") == "4k" else ", 4K workspace pending"
+            print(host, "active" + detail)
         else:
             verified = False
             print(host, "waiting for", "Engram reads" if unit["roce"] else "native RoCE")
@@ -290,14 +302,20 @@ def status(hosts, bench):
         print("API", "ready" if health["ready"] else "warming or unavailable")
     if bench:
         require(verified and health["idle"], "need an idle, verified pair")
-        print(json.dumps(client(hosts[0], "bench")))
+        sample = client(hosts[0], "bench")
+        verify_ranks(hosts, activation, after_request=True, benchmark=True)
+        if activation.get("prefill_4k"):
+            sample["workspace_rows"] = 4096
+        print(json.dumps(sample))
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("prepare").add_argument("--check", action="store_true", help="check prerequisites only")
+    prep = commands.add_parser("prepare")
+    prep.add_argument("--prefill-4k", action="store_true", help="build for 4,096-row prompt processing")
+    prep.add_argument("--check", action="store_true", help="check prerequisites only")
     commands.add_parser("start").add_argument("mode", nargs="?", choices=("status", "restart", "bench"))
     commands.add_parser("stop")
     args = parser.parse_args()
@@ -310,7 +328,7 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "prepare":
-            prepare(hosts, nic, args.check)
+            prepare(hosts, nic, args.check, args.prefill_4k)
         elif args.action == "stop":
             stop(hosts)
         elif args.mode in ("status", "bench"):

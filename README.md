@@ -32,6 +32,10 @@ Start launches the follower first and checks RoCE on both ranks. It asks
 for 17 + 25 to open the local Engram tables, then checks both ranks for
 those reads. Wait for `Ready`.
 
+For long prompts, use `./prepare.sh --prefill-4k` at the preparation step.
+[4K prefill](docs/tuning.md#long-prompts) cut our median time to first text
+by **12.64%** at 32K.
+
 ## Send a request
 
 On the leader, or on your controller after [forwarding the port](docs/setup.md#remote-clients),
