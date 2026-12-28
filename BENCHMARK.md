@@ -57,6 +57,26 @@ one token per stream. `aggregate_tps` includes both HTTP and prefill time.
 Keep the engine's individual decode rates separate. Require actual text
 overlap for two clients and report any failures before interpreting results.
 
+## Isolate drafting on new prose
+
+```sh
+python3 -I -B exercise.py "$leader" draft-pairs --mia-bench "$mia/tools/bench.py"
+```
+
+Use the same six prompt variations as the prose run with one additional
+warmup per setting. Each pair changes only the request's `draft` flag.
+Alternate which concurrency runs first and which flag goes first at that
+concurrency. Require the reported mode, proposal count, 256 output tokens,
+zero cached input and the original text checks. Count exact output digest
+matches between members of each pair. Greedy decoding alone cannot
+establish byte equality across different GPU execution paths.
+
+The primary metric is total end-to-end output tokens per second for each
+concurrency. Report median and min–max for the six groups per setting.
+A speed claim requires nonoverlapping ranges and all 36 measured responses
+to pass. Any unmatched output limits the comparison to throughput at
+fixed length and settings. Do not claim equal quality on that evidence.
+
 ## Freeze and run the edit test
 
 Use Python 3.12 and the locked environment for

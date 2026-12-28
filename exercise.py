@@ -176,7 +176,7 @@ def prose_prompt(source):
     return ast.literal_eval(value)
 
 
-def generate(prompt, rep, streams):
+def generate(prompt, rep, streams, draft=None):
     gate = threading.Barrier(streams, timeout=15)
 
     def write(i):
@@ -184,8 +184,12 @@ def generate(prompt, rep, streams):
         payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt + suffix}],
                    "temperature": 0, "seed": 1234, "max_tokens": 256, "stream": True,
                    "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
+        if draft is not None:
+            payload["draft"] = draft
         start, text, m = timed_request(payload, finish="length", barrier=gate)
-        require(m["completion_tokens"] == 256 and m["draft_mode"] and m["drafted"] > 0, "generation changed")
+        expected = draft is not False
+        require(m["completion_tokens"] == 256 and m["draft_mode"] == int(expected)
+                and (m["drafted"] > 0) == expected, "generation changed")
         require(len(text.split()) >= 64 and "print" in text.lower() and len(set(text.lower().split())) >= 48,
                 "empty or repetitive prose")
         m["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
@@ -205,18 +209,30 @@ def prose(prompt):
                              allow_nan=False), flush=True)
 
 
+def draft_pairs(prompt):
+    """Interleave identical greedy prompts with only the request's draft flag changed."""
+    require(isinstance(prompt, str) and prompt, "supply the upstream benchmark source")
+    for rep in range(7):
+        for streams in ((2, 1) if rep % 2 == 0 else (1, 2)):
+            # Balance which request variant goes first at each concurrency.
+            for draft in ((True, False) if (rep + streams) % 2 else (False, True)):
+                result = generate(prompt, rep, streams, draft)
+                print(json.dumps({"check": "draft-pairs", "draft": draft, "result": result},
+                                 allow_nan=False), flush=True)
+
+
 def main(prompt=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("host")
     p.add_argument("--mia-bench", type=Path)
     p.add_argument("checks", nargs="+", choices=("ready", "tool", "messages", "reasoning", "8192", "32768",
-                                               "65536", "122880", "overlap", "prose"))
+                                               "65536", "122880", "overlap", "prose", "draft-pairs"))
     args = p.parse_args()
     require(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", args.host), "alias")
     if __name__ == "__main__":
         bench = Path(__file__).with_name("bench.py").read_text()
         extra = re.sub(r"^from bench import .+$", "", Path(__file__).read_text(), flags=re.M)
-        if "prose" in args.checks:
+        if {"prose", "draft-pairs"}.intersection(args.checks):
             require(args.mia_bench, "provide --mia-bench for the prose test")
             prompt = prose_prompt(args.mia_bench.read_bytes())
         program = "__name__='checks'\n" + bench + "\n" + extra + "\nmain(" + repr(prompt) + ")"
@@ -228,8 +244,8 @@ def main(prompt=None):
     methods = {"ready": ready, "tool": tool, "messages": messages, "reasoning": reasoning,
                "overlap": concurrent_edits}
     for check in args.checks:
-        if check == "prose":
-            prose(prompt)
+        if check in ("prose", "draft-pairs"):
+            (prose if check == "prose" else draft_pairs)(prompt)
             continue
         data = methods[check]() if check in methods else retrieval(int(check))
         print(json.dumps({"check": check, "result": data}, allow_nan=False), flush=True)

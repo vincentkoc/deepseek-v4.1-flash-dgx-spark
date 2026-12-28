@@ -107,6 +107,34 @@ class ChecksTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "serialized"):
             exercise.group_metrics([(0, result["clients"][0]), (1050, result["clients"][1])])
 
+    def test_prose_draft_pair_order(self):
+        with patch.object(exercise, "generate", return_value={}) as run, patch("builtins.print"):
+            exercise.draft_pairs("prompt")
+        calls = [c.args for c in run.call_args_list]
+        self.assertEqual(len(calls), 28)
+        for clients in (1, 2):
+            cases = [c for c in calls if c[2] == clients and c[1] > 0]
+            self.assertEqual(sum(c[3] for c in cases[::2]), 3)
+            for i, (first, second) in enumerate(zip(cases[::2], cases[1::2], strict=True), 1):
+                self.assertEqual(first[:3], ("prompt", i, clients))
+                self.assertEqual(second, (*first[:3], not first[3]))
+
+    def test_draft_toggle_changes_no_other_request_parameter(self):
+        bodies = []
+
+        def serve(body, *, barrier, finish):
+            enabled = body.pop("draft")
+            bodies.append(body)
+            return 500, "print " + " ".join(map(str, range(100))), {
+                "completion_tokens": 256, "first_text_ms": 25, "last_text_ms": 1025,
+                "elapsed_ms": 1250, "draft_mode": int(enabled), "drafted": 120 * int(enabled),
+            }
+
+        with patch.object(exercise, "timed_request", side_effect=serve):
+            exercise.generate("prompt", 1, 1, True)
+            exercise.generate("prompt", 1, 1, False)
+        self.assertEqual(bodies[0], bodies[1])
+
     def test_frozen_queue(self):
         spec = campaign.definition("leader", "synthetic", "a" * 40, {})
         self.assertEqual(spec["options"]["backend"], {"warm": True, "slots": 1, "apply_diff": False})
