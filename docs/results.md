@@ -92,6 +92,31 @@ total are client times. Prefill is the engine's input processing time.
 
 </details>
 
+## Session replay from NVMe
+
+**Keep saved sessions off on shared endpoints.** Disk replay took 39.9% less
+time in one paired trial, but at least one follow-up changed. Both runs
+matched all three first-turn references. We kept one checksum for each
+batch of nine replies. The checksums differed, so we know a follow-up
+changed but cannot say how many.
+
+| Session storage | Time for nine replies | Disk restores | RAM restores | Exact replay |
+| --- | ---: | ---: | ---: | --- |
+| Off | 23.234 s | 0 | 0 | Reference |
+| NVMe | 13.974 s | 6 | 0 | Failed |
+
+Three synthetic chats shared two slots over three turns in
+[TensorFold’s session CLI](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig).
+Initial prompts had 4,720, 4,704 and 4,721 tokens. Replies had 14 tokens.
+Each follow-up appended 48 pseudorandom tokens. We timed the turns
+after model load, first with storage off, then with an 8 GiB
+[eviction budget](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/sessions/disk.zig) per rank
+and no RAM snapshots. Both used 4K prefill and full routing.
+
+This test checks repeatability. It cannot tell us which reply was better
+or why the tokens changed. The active context stayed in memory. Both
+runs read Engram from local NVMe.
+
 ## Headless restart
 
 Allow about ten minutes for the first load. The original 2K launch took

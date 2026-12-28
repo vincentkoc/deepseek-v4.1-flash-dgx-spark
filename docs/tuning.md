@@ -37,7 +37,8 @@ A new profile has its own cache. The first launch can take several minutes.
 - **NVMe.** Both ranks already stream local [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig).
   [Saved sessions](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_snapshot.zig)
   can reuse prefixes across requests. They may retain prompt content and
-  leave the active context limit unchanged. Use synthetic inputs first.
+  leave the active context limit unchanged. We kept them off because
+  [the replay test](results.md#session-replay-from-nvme) changed at least one reply.
 - **Experts.** Runtime top-p can change answers without changing the
   checkpoint. Test tools, code, multilingual text and retrieval before
   trying [REAP](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/README.md).
