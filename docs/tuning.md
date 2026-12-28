@@ -32,16 +32,29 @@ If either falls back, stop the pair and run `./prepare.sh` without the
 flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.
 
-## Other experiments
+## Repeated turns
 
-- **NVMe.** Both ranks already stream local [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig).
-  [Saved sessions](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_snapshot.zig)
-  can reuse prefixes across requests. They may retain prompt content and
-  leave the active context limit unchanged. We kept them off because
-  [the replay test](results.md#session-replay-from-nvme) changed at least one reply.
-- **Experts.** Runtime top-p can change answers without changing the
-  checkpoint. Test tools, code, multilingual text and retrieval before
-  trying [REAP](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/README.md).
-  Pruning creates a new checkpoint and needs a compatible loader.
+Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)
+from local NVMe. The portable launcher keeps saved sessions off.
+
+In [a separate CLI trial](results.md#session-replay-from-nvme), three
+chats competed for two slots. TensorFold restored all six follow-ups
+from disk. At least one reply changed. [Snapshots](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_snapshot.zig)
+can retain prompt data. Use synthetic conversations to test them.
+They do not raise the active context limit.
+
+## Expert routing
+
+Both launcher profiles [use full routing](../scripts/engine_config.py).
+We tested [a 0.85 threshold](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/cuda_model.zig#L319-L322) in a separate build.
+It ran faster, but [all 18 prose outputs changed](results.md#expert-routing).
+The launcher offers no switch for this experiment.
+
+Check answer quality after changing prompts too. In our [stock test](results.md#exact-answers),
+asking for a shorter reply produced three wrong counts.
+
+[REAP pruning](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/README.md)
+produces different weights. It needs a compatible loader and its own
+quality tests. We used the original expert set in every run.
 
 [Full reference list with code and guides](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)
