@@ -34,11 +34,29 @@ different 32K manifests in a fixed order. Use `--repeat 3` for a quick
 check on the first three. The final JSON includes every sample and the
 minimum, median and maximum time to first text in milliseconds. A wrong
 answer, cache hit, busy pair or failed rank check cancels the series.
-Compare the same seeds on an idle pair. This measures retrieval latency,
-not sustained decode speed.
+Compare the same seeds on an idle pair. This measures retrieval latency.
 
-If either falls back, stop the pair and run `./prepare.sh` without the
-flag, then `./start.sh`. Keep the original files for this switch.
+<details>
+<summary>Use the same six prompts with another engine</summary>
+
+Set `WORK` to an empty directory, then run this offline. Each line
+contains a streaming Chat Completions `request` and its `expected` answer.
+
+```sh
+python3 -I -B scripts/client.py --export-lookups > "$WORK/lookups.jsonl"
+```
+
+Send just `request` to the other server, one at a time, in file order.
+For ds41-fast, remove the TensorFold-only `draft` field. Start timing
+before each request and stop at the first nonempty text delta. Read to
+the end. Require the exact seal after trimming whitespace, a normal
+stop, 32,768–32,896 input tokens, zero cached tokens and no reasoning
+tokens. Check both ranks separately.
+
+</details>
+
+If either rank falls back, stop the pair and run `./prepare.sh` without
+the flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.
 
 ## Two questions about one document

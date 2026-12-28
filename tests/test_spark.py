@@ -141,12 +141,16 @@ class Transport(unittest.TestCase):
             client.bench()
 
     def test_paired_inputs_are_fixed(self):
+        output = subprocess.check_output([sys.executable, "-I", "-B", client.__file__, "--export-lookups"])
+        fixtures = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual(len(fixtures), 6)
         digest = hashlib.sha256()
         for index, seed in enumerate((11, 19, 23, 31, 37, 47)):
             with mock.patch("client.api", side_effect=[{"count": 32800}, {"correct": True}]) as api:
                 self.assertEqual(client.bench(index)["seed"], seed)
             payload = api.call_args.args[1]
             self.assertEqual(payload["seed"], seed)
+            self.assertEqual(fixtures[index], {"request": payload, "expected": api.call_args.kwargs["seal"][0]})
             for value in (payload["messages"][0]["content"], api.call_args.kwargs["seal"][0]):
                 digest.update(hashlib.sha256(value.encode()).hexdigest().encode())
         # Anchor the order, all six prompts and their exact answers to the tokenizer run.

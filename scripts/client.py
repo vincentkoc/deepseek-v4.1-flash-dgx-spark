@@ -120,25 +120,30 @@ def read_seal(stream, expected, tokens, start):
             "total_ms": round(1000 * (time.monotonic() - start))}
 
 
+def lookup(seed, rows, *, paired):
+    salt = 32768000 + seed if paired else seed
+    labels = [hashlib.sha256(f"stock-{salt}-{i}".encode()).hexdigest()[:12] for i in range(rows)]
+    body = "\n".join(f"box {i:05d} seal {label}" for i, label in enumerate(labels))
+    target = rows * 47 // 100
+    prompt = (f"Read this warehouse manifest. Record the seal for box {target:05d}.\n{body}\n"
+              f"Return just the 12 lowercase hexadecimal characters of the seal for box {target:05d}.")
+    if prompt.count(labels[target]) != 1:
+        raise ValueError("ambiguous lookup")
+    payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
+               "chat_template_kwargs": {"enable_thinking": False}, "temperature": 0, "max_tokens": 64,
+               "seed": seed, "draft": True, "stream": True, "stream_options": {"include_usage": True}}
+    return payload, labels[target]
+
+
 def bench(index=None):
     seed, rows = (101, 1365) if index is None else LOOKUPS[index]
     # Calibrate only the quick check. Changing row counts breaks a paired comparison.
-    salt = 101 if index is None else 32768000 + seed
     for _ in range(4):
-        labels = [hashlib.sha256(f"stock-{salt}-{i}".encode()).hexdigest()[:12] for i in range(rows)]
-        body = "\n".join(f"box {i:05d} seal {label}" for i, label in enumerate(labels))
-        target = rows * 47 // 100
-        prompt = (f"Read this warehouse manifest. Record the seal for box {target:05d}.\n{body}\n"
-                  f"Return just the 12 lowercase hexadecimal characters of the seal for box {target:05d}.")
-        payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
-                   "chat_template_kwargs": {"enable_thinking": False}}
-        if prompt.count(labels[target]) != 1:
-            raise ValueError("ambiguous lookup")
-        tokens = api("/v1/tokenize", payload)["count"]
+        payload, expected = lookup(seed, rows, paired=index is not None)
+        prompt = {k: payload[k] for k in ("model", "messages", "chat_template_kwargs")}
+        tokens = api("/v1/tokenize", prompt)["count"]
         if type(tokens) is int and 32768 <= tokens <= 32896:
-            payload.update(temperature=0, max_tokens=64, seed=seed, draft=True,
-                           stream=True, stream_options={"include_usage": True})
-            sample = api("/v1/chat/completions", payload, seal=(labels[target], tokens))
+            sample = api("/v1/chat/completions", payload, seal=(expected, tokens))
             if index is not None:
                 sample["seed"] = seed
             return sample
@@ -151,6 +156,11 @@ def bench(index=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--export-lookups"]:
+        for seed, rows in LOOKUPS:
+            request, answer = lookup(seed, rows, paired=True)
+            print(json.dumps({"request": request, "expected": answer}, separators=(",", ":")))
+        raise SystemExit(0)
     if len(sys.argv) not in (3, 4) or socket.gethostname() != sys.argv[1] or os.getuid() != 1000:
         raise SystemExit("wrong Spark or user")
     index = int(sys.argv[3]) if len(sys.argv) == 4 else None

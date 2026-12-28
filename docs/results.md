@@ -251,9 +251,11 @@ available memory was 8,850 MiB on 4K and 11,861 MiB on the baseline.
 | 37 | 2374 | 32893 | 9 | 12867.141 | 12837.253 | 13006.809 | 11265.069 | 11235.716 | 11392.259 |
 | 47 | 2359 | 32826 | 10 | 12811.959 | 12768.783 | 12926.410 | 11382.327 | 11352.765 | 11495.911 |
 
-The prompts follow [the benchmark](../scripts/client.py). Set both
-the stock label seed and sampling seed to the listed value in place of
-101. The 65K case uses seed 5 and 4,725 boxes. First text and
+To recreate each original request, use
+[`lookup(seed, boxes, paired=False)`](../scripts/client.py)
+with the values above. The 65K case uses seed 5 and 4,725 boxes.
+[`bench --repeat 6`](tuning.md#long-prompts) uses the same six seeds
+with new manifests for the engine comparison. First text and
 total are client times. Prefill is the engine's input processing time.
 
 </details>
