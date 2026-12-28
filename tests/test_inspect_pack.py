@@ -1,0 +1,143 @@
+import copy
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+import inspect_pack as packs
+
+
+def keys(section, fmt, experts=2):
+    return {f"{section}.0.ffn.experts.{i}.w{matrix}.{suffix}": "shard"
+            for i in range(experts) for matrix in (1, 2, 3) for suffix in packs.FIELDS[fmt]}
+
+
+class TestPacks(unittest.TestCase):
+    def test_packed_and_native(self):
+        for label in ("native", "mul1", "mcg"):
+            self.assertEqual(packs.layout(keys("mtp", label), "mtp", 1, 2), label)
+
+    def test_missing_extra_or_mixed_tensors(self):
+        good = keys("layers", "mul1")
+        partial = dict(good)
+        partial.pop(next(iter(partial)))
+        for weights in (partial, keys("layers", "mul1", 3), keys("layers", "mul1", 1),
+                        {**good, **keys("layers", "mcg", 1)}, {**good, "layers.1.ffn.experts.1.w1.suh": "x"}):
+            with self.assertRaises(ValueError):
+                packs.layout(weights, "layers", 1, 2)
+
+    def test_missing_tables_and_verified_size(self):
+        f = {"size": 9, "lfs": {"sha256": "a" * 64}}
+        weights = {"x": "A", "y": "A", "vision.1": "B", "z": "C"}
+        cfg = {"n_routed_experts": 256, "num_experts_per_tok": 6, "num_hidden_layers": 40,
+               "num_nextn_predict_layers": 3, "dspark_n_routed_experts": 128, "dspark_num_experts_per_tok": 3}
+        with patch.object(packs, "layout", return_value="mul1"):
+            result = packs.inspect({"text_config": cfg}, weights, {"A": f, "B": dict(f, size=10)}, {(9, "a" * 64)})
+            self.assertEqual((result["listed_bytes"], result["matching_bytes"]), (19, 9))
+            self.assertEqual(result["missing"], ["C"])
+            self.assertEqual(result["vision_keys"], 1)
+            self.assertEqual(result["engram_wkv"], {1: [], 14: []})
+            projected = {"layers.1.engram.wkv.weight": "A", "layers.14.engram.wkv.trellis": "A",
+                         "layers.14.engram.wkv.mul1": "A", "layers.14.attn.wkv.weight": "A"}
+            self.assertEqual(packs.inspect(cfg, projected, {"A": f}, set())["engram_wkv"],
+                             {1: ["weight"], 14: ["mul1", "trellis"]})
+            with self.assertRaises(ValueError):
+                packs.inspect(dict(cfg, n_routed_experts=257), weights, {}, set())
+
+    def test_pruned_vision_bias_must_match(self):
+        gate = "layers.0.ffn.gate."
+        header = {gate + "weight": {"shape": [256, 5120]}, gate + "bias": {"shape": [256]},
+                  gate + "bias_vl": {"shape": [384]}}
+        with self.assertRaisesRegex(ValueError, "router shape"):
+            packs.check_routers(header, 256, [0])
+        header[gate + "bias_vl"]["shape"] = [256]
+        packs.check_routers(header, 256, [0])
+
+    def test_only_reads_catalog_index_config_and_header(self):
+        name = "model-L05.safetensors"
+        key = "layers.5.ffn.experts.0.w1.mul1"
+        header = json.dumps({key: {"data_offsets": [0, 80]}}).encode()
+        prefix = len(header).to_bytes(8, "little") + header
+        contents = {name: prefix, "config.json": b"{}", packs.INDEX: json.dumps({"weight_map": {key: name}}).encode()}
+        catalog = {"sha": packs.PACKS["mia"][1],
+                   "siblings": [{"rfilename": k, "size": len(v) + (80 if k == name else 0)}
+                                for k, v in contents.items()]}
+
+        def probe(meta, client):
+            client.open.return_value = io.BytesIO(json.dumps(meta).encode())
+            client.open.return_value.status = 200
+            return packs.probe("mia", set())
+
+        def read(client, url, buf, size, start, end, cancel):
+            data = contents[url.split("/")[-1]]
+            self.assertLessEqual(end, len(data))
+            buf.write(data[start:end])
+
+        with patch.object(packs, "read_range", side_effect=read), patch.object(packs, "build_opener") as build, \
+                patch.object(packs, "inspect", return_value={"experts": 384, "backbone": "mul1"}):
+            self.assertEqual(probe(catalog, build.return_value)["headers"], 1)
+            mismatch = copy.deepcopy(catalog)
+            mismatch["siblings"][0]["size"] += 1
+            with self.assertRaisesRegex(ValueError, "sample disagrees"):
+                probe(mismatch, build.return_value)
+            with self.assertRaisesRegex(ValueError, "wrong revision"):
+                probe(dict(catalog, sha="b" * 40), build.return_value)
+            contents[name] = (4 << 20).to_bytes(8, "little")
+            with self.assertRaisesRegex(ValueError, "header budget"):
+                probe(catalog, build.return_value)
+
+    def test_exact_parent_rows_and_both_biases(self):
+        def rows(n, bad=None):
+            spec = {}
+            buf = b"header"
+            for k, dtype, w in (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4)):
+                spec[f"layers.5.ffn.gate.{k}"] = {"dtype": dtype, "data_offsets": [len(buf)-6, len(buf)-6+n*w]}
+                buf += b"".join((i + int(k == bad)).to_bytes(w, "little") for i in range(n))
+            return packs.fingerprints(lambda _, a, b: buf[a:b], "a", 6, spec, 5, n)
+
+        parent = rows(384)
+        self.assertEqual(packs.retained(parent, rows(256)), list(range(256)))
+        for child in (rows(256, "bias"), rows(256, "bias_vl"), parent[:255], parent[:256][::-1],
+                      parent[:255] + [parent[0]]):
+            with self.assertRaises(ValueError):
+                packs.retained(parent, child)
+
+    def test_expert_fingerprint_covers_all_three_projections(self):
+        header = {k: {"shape": [1], "dtype": "I16", "data_offsets": [2*i, 2*i+2]}
+                  for i, k in enumerate(keys("layers", "mul1", 1))}
+        buf = b"header" + bytes(range(24))
+
+        def read(data):
+            return packs.expert(lambda path, a, b: data[a:b], "a", 6, header, 0, 0)
+
+        baseline = read(buf)
+        self.assertEqual(len(baseline), 12)
+        for i in range(12):
+            changed = bytearray(buf)
+            changed[6 + 2*i] ^= 1
+            self.assertNotEqual(read(changed), baseline)
+        with self.assertRaisesRegex(ValueError, "short tensor"):
+            read(buf[:-1])
+        header["layers.0.ffn.experts.0.w1.svh"]["shape"] = [2]
+        self.assertNotEqual(read(buf), baseline)
+
+    def test_lineage_follows_retained_ids_and_rejects_wrong_expert(self):
+        def fixture(name, known, routers, rows):
+            for layer in range(40):
+                if name == "mia":
+                    rows[layer] = list(range(384)), lambda i: i
+                else:
+                    rows[layer] = list(range(128, 384)), lambda i: i + offset
+            return {}
+
+        with patch.object(packs, "probe", side_effect=fixture):
+            offset = 128
+            report = packs.compare_reap(set())
+            self.assertEqual(report["matched_router_rows"], 10240)
+            self.assertEqual(report["matched_experts"], [
+                {"layer": 5, "original": 255, "retained": 127},
+                {"layer": 34, "original": 383, "retained": 255},
+            ])
+            offset = 0
+            with self.assertRaisesRegex(ValueError, "expert mismatch"):
+                packs.compare_reap(set())

@@ -1,0 +1,211 @@
+"""Inspect public checkpoint layouts and optionally compare REAP gate rows."""
+import argparse
+from functools import partial
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import threading
+from urllib.request import ProxyHandler, build_opener
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage import PublicRedirect, manifest, read_range, require
+
+PACKS = {
+    "mia": ("Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw",
+             "deadcf390b3057d7d4b359ba26dc42fb9a071635"),
+    "jay": ("jayleaton/DeepSeek-V4.1-Flash-1214-EXL3-2.25bpw",
+             "41c972505348cffc34892f03d19af5aa9225d496"),
+    "plus": ("Plus-Ten/DeepSeek-V4.1-Flash-1214-EXL3-2.8bpw",
+              "3953ff76ef9b44de9ec3006c05ede2810848dfc4"),
+    "beast": ("randomllama/DeepSeek-V4.1-Flash-1214-BeastLlama",
+               "3f033ea0bcae86349da7a6f783637d8817987d77"),
+    "sfx": ("sfxnz/DeepSeek-V4.1-Flash-1214-EXL3",
+             "72eafca558ce82ae241ee81e9937a64e843ce26c"),
+    "reap": ("kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw",
+              "3c36b03fb951ac360c862c2aeeb808341bc3e94e"),
+    "native": ("deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                "1589ebaad349c28fa53ee02584ff0b48c1728522"),
+    "legacy256": ("LibertAIDAI/DeepSeek-V4.1-Flash-REAP-256E",
+                   "76ced425f1b8200e0aae6f9a926d23396275e210"),
+    "legacy272": ("LibertAIDAI/DeepSeek-V4.1-Flash-REAP-272E",
+                   "f792019bcb369768220f01088f0f7af230786982"),
+}
+INDEX = "model.safetensors.index.json"
+# Retained indices, not indices in the parent. Include the last slot.
+SAMPLES = {5: 127, 34: 255}
+FIELDS = {"mul1": ("mul1", "suh", "svh", "trellis"), "mcg": ("mcg", "suh", "svh", "trellis"),
+          "native": ("weight", "scale")}
+
+
+def layout(weights, section, layers, count):
+    groups = {}
+    for key in weights:
+        if not key.startswith(section + ".") or ".ffn.experts." not in key:
+            continue
+        match = re.fullmatch(r"\w+\.(\d+)\.ffn\.experts\.(\d+)\.(w[123]\.\w+)", key)
+        require(match, "unexpected expert key")
+        layer, expert = int(match[1]), int(match[2])
+        require(layer < layers and expert < count, "expert outside config")
+        groups.setdefault((layer, expert), set()).add(match[3])
+    require(len(groups) == layers * count, "incomplete expert coverage")
+    fields = groups[0, 0]
+    require(all(v == fields for v in groups.values()), "inconsistent expert tensors")
+    for label, suffixes in FIELDS.items():
+        if fields == {f"w{i}.{s}" for s in suffixes for i in (1, 2, 3)}:
+            return label
+    raise ValueError("unknown packing")
+
+
+def inspect(config, weights, files, known):
+    cfg = config.get("text_config", config)
+    n = cfg["n_routed_experts"]
+    require(n in (256, 272, 384) and cfg["num_experts_per_tok"] == 6
+            and cfg["num_hidden_layers"] == 40 and cfg["num_nextn_predict_layers"] == 3
+            and cfg["dspark_n_routed_experts"] == 128 and cfg["dspark_num_experts_per_tok"] == 3,
+            "unexpected model shape")
+    shards = set(weights.values())
+    present = [files[name] for name in shards if name in files]
+    require(all(f["size"] > 0 and re.fullmatch("[0-9a-f]{64}", f["lfs"]["sha256"]) for f in present),
+            "missing shard size or hash")
+    projections = {}
+    for layer in (1, 14):
+        prefix = f"layers.{layer}.engram.wkv."
+        projections[layer] = sorted(k.removeprefix(prefix) for k in weights if k.startswith(prefix))
+    return {
+        "experts": n, "backbone": layout(weights, "layers", 40, n),
+        "mtp": layout(weights, "mtp", 3, 128),
+        "engram_wkv": projections,
+        "vision_keys": sum(key.startswith("vision.") for key in weights),
+        "missing": sorted(shards - files.keys()),
+        "listed_bytes": sum(f["size"] for f in present),
+        "matching_bytes": sum(f["size"] for f in present if (f["size"], f["lfs"]["sha256"]) in known),
+    }
+
+
+def check_routers(header, n, layers):
+    for layer in layers:
+        base = f"layers.{layer}.ffn.gate."
+        for key, shape in (("weight", [n, 5120]), ("bias", [n]), ("bias_vl", [n])):
+            require(header[base + key]["shape"] == shape, f"router shape mismatch in layer {layer}")
+
+
+def fingerprints(fetch, path, base, header, layer, count):
+    # Only the two related EXL3 packs use this path. Hash each gate row together
+    # with both biases so a valid-looking router permutation cannot hide a stale bias.
+    columns = []
+    for key, dtype, width in (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4)):
+        spec = header[f"layers.{layer}.ffn.gate.{key}"]
+        a, b = spec["data_offsets"]
+        require(spec["dtype"] == dtype and 0 <= a < b and b - a == width * count, "gate layout")
+        data = fetch(path, base + a, base + b)
+        columns.append([data[i:i + width] for i in range(0, len(data), width)])
+    return [hashlib.sha256(b"".join(row)).digest() for row in zip(*columns, strict=True)]
+
+
+def retained(parent, child):
+    require(len(parent) == len(set(parent)) == 384 and len(child) == 256, "ambiguous router")
+    index = {v: i for i, v in enumerate(parent)}
+    indices = [index.get(row, -1) for row in child]
+    require(-1 not in indices and sorted(set(indices)) == indices, "router or bias mismatch")
+    return indices
+
+
+def expert(fetch, path, base, header, layer, slot):
+    tensors = {}
+    for projection in ("w1", "w2", "w3"):
+        for part in FIELDS["mul1"]:
+            key = f"{projection}.{part}"
+            spec = header[f"layers.{layer}.ffn.experts.{slot}.{key}"]
+            a, b = spec["data_offsets"]
+            require(0 <= a < b <= a + (8 << 20), "expert tensor range")
+            data = fetch(path, base + a, base + b)
+            require(len(data) == b - a, "short tensor")
+            tensors[key] = (spec["dtype"], spec["shape"], hashlib.sha256(data).digest())
+    return tensors
+
+
+def probe(name, known, routers=False, rows=None):
+    repo, revision = PACKS[name]
+    client = build_opener(ProxyHandler({}), PublicRedirect())
+    url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
+    with client.open(url, timeout=45) as r:
+        data = r.read(1_048_577)
+        require(r.status == 200 and len(data) <= 1_048_576, "invalid catalog")
+    catalog = json.loads(data)
+    require(catalog["sha"] == revision, "wrong revision")
+    files = {f["rfilename"]: f for f in catalog["siblings"]}
+    require(len(files) == len(catalog["siblings"]), "duplicate filename")
+
+    def fetch(path, start=0, stop=None):
+        size = files[path]["size"]
+        end = size if stop is None else stop
+        require(0 <= start < end <= size and end - start <= 16 << 20, "range budget")
+        out = io.BytesIO()
+        read_range(client, f"https://huggingface.co/{repo}/resolve/{revision}/{path}", out,
+                   size, start, end, threading.Event())
+        return out.getvalue()
+
+    weights = json.loads(fetch(INDEX))["weight_map"]
+    result = inspect(json.loads(fetch("config.json")), weights, files, known)
+    # One representative expert shard by default. The first eight bytes give the JSON header length.
+    field = FIELDS[result["backbone"]][0]
+    sample = weights[f"layers.5.ffn.experts.0.w1.{field}"]
+    shards = {sample: []}
+    if routers:
+        for layer in range(40):
+            path = weights[f"layers.{layer}.ffn.gate.weight"]
+            shards.setdefault(path, []).append(layer)
+    for path, layers in shards.items():
+        require(re.fullmatch(r"[\w-]+\.safetensors", path), "unexpected shard name")
+        size = int.from_bytes(fetch(path, 0, 8), "little")
+        require(0 < size <= 3 << 20, "header budget")
+        header = json.loads(fetch(path, 8, 8 + size))
+        header.pop("__metadata__", None)
+        require(header.keys() == {k for k, shard in weights.items() if shard == path}
+                and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - 8 - size,
+                "sample disagrees with index or length")
+        check_routers(header, result["experts"], layers)
+        if rows is not None:
+            for layer in layers:
+                gate = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
+                # Keep only the two sample headers until we know the original expert IDs.
+                read = partial(expert, fetch, path, 8 + size, header, layer) if layer in SAMPLES else None
+                rows[layer] = gate, read
+    result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers else 0)
+    return result
+
+
+def compare_reap(known):
+    parent, child = {}, {}
+    probe("mia", known, True, parent)
+    result = probe("reap", known, True, child)
+    mapping = [retained(parent[i][0], child[i][0]) for i in range(40)]
+    result["matched_router_rows"] = sum(map(len, mapping))
+    result["matched_experts"] = []
+    for layer, slot in SAMPLES.items():
+        original = mapping[layer][slot]
+        require(parent[layer][1](original) == child[layer][1](slot), f"expert mismatch in layer {layer}")
+        result["matched_experts"].append({"layer": layer, "original": original, "retained": slot})
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pack", choices=PACKS, nargs="+")
+    parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
+    parser.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
+    args = parser.parse_args()
+    if args.lineage and args.pack != ["reap"]:
+        parser.error("--lineage requires just the reap pack")
+    lock = manifest(Path(__file__).with_name("weights.lock.json").read_bytes())
+    known = {(f["bytes"], f["sha256"]) for group in ("model", "engram") for f in lock[group]["files"]}
+    for name in dict.fromkeys(args.pack):
+        try:
+            report = compare_reap(known) if args.lineage else probe(name, known, args.routers)
+            print(json.dumps(report), flush=True)
+        except Exception as error:
+            raise SystemExit(f"{name} check failed ({type(error).__name__})") from None

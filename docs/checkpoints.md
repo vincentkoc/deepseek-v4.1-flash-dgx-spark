@@ -1,0 +1,103 @@
+# Compare checkpoints before a download
+
+The [launcher](../README.md) uses Mia’s 1214 pack. Run this optional
+check on a workstation to see what changes in other packs. It reads
+public metadata, the tensor index and a single shard header over HTTPS.
+It leaves the deployment and weight lock alone. Add `--routers` to
+check the router weight, text bias and vision bias shapes on every
+backbone layer. That reads up to 40 more headers per model.
+The optional lineage check reads the router rows, biases and two
+sampled experts from Mia and REAP, about 370 MiB total. It keeps the
+samples in memory.
+
+```sh
+python3 -I -B scripts/inspect_pack.py mia jay plus beast sfx reap native
+python3 -I -B scripts/inspect_pack.py legacy256 legacy272
+python3 -I -B scripts/inspect_pack.py --routers reap
+python3 -I -B scripts/inspect_pack.py --lineage reap
+```
+
+## What the files contain
+
+We checked each pinned revision below. GiB counts indexed weight shards
+present in that repository. **Match** counts bytes whose published SHA-256
+and size agree with the [recipe lock](../scripts/weights.lock.json).
+Verify your local copies before counting them toward the transfer budget.
+
+| Pack | Backbone / draft | Experts per layer | GiB | Match GiB |
+| --- | --- | ---: | ---: | ---: |
+| [`mia`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw/tree/deadcf390b3057d7d4b359ba26dc42fb9a071635) | mul1 / mul1 | 384 | 198.24 | 198.24 |
+| [`jay`](https://huggingface.co/jayleaton/DeepSeek-V4.1-Flash-1214-EXL3-2.25bpw/tree/41c972505348cffc34892f03d19af5aa9225d496) | mul1 / mul1 | 384 | 154.54 | 0.00 |
+| [`plus`](https://huggingface.co/Plus-Ten/DeepSeek-V4.1-Flash-1214-EXL3-2.8bpw/tree/3953ff76ef9b44de9ec3006c05ede2810848dfc4) | mul1 / mul1 | 384 | 189.19 | 0.00 |
+| [`beast`](https://huggingface.co/randomllama/DeepSeek-V4.1-Flash-1214-BeastLlama/tree/3f033ea0bcae86349da7a6f783637d8817987d77) | mul1 / mul1 | 384 | 199.06 | 0.00 |
+| [`sfx`](https://huggingface.co/sfxnz/DeepSeek-V4.1-Flash-1214-EXL3/tree/72eafca558ce82ae241ee81e9937a64e843ce26c) | mcg / native | 384 | 382.87 | 189.13 |
+| [`reap`](https://huggingface.co/kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw/tree/3c36b03fb951ac360c862c2aeeb808341bc3e94e) | mul1 / mul1 | 256 | 136.81 | 0.00 |
+| [`native`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) | native / native | 384 | 475.25 | 189.13 |
+| [`legacy256`](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-REAP-256E/tree/76ced425f1b8200e0aae6f9a926d23396275e210) | native / native | 256 | 196.42 | 0.00 |
+| [`legacy272`](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-REAP-272E/tree/f792019bcb369768220f01088f0f7af230786982) | native / native | 272 | 207.64 | 0.00 |
+
+`mia`, `jay`, `plus`, `beast` and `reap` require the two raw 1214 Engram
+shards separately, even though their indexes report no missing files.
+
+All nine indexes cover 40 backbone layers, three 128-expert draft layers
+and 259 vision keys. The [check](../scripts/inspect_pack.py) verifies
+all three projections per routed expert and compares a sample header
+against the index. On `reap`, all 40 router matrices had shape
+`[256, 5120]` and both sets of biases had shape `[256]` per layer.
+All **10,240 retained router rows** matched distinct original rows in
+layer order, including the text and vision biases. We then followed the
+mapping back to Mia. Expert 127 in layer 5 came from slot 186. Expert
+255 in layer 34 came from slot 382. All 24 sampled tensors matched in
+type, shape and bytes across the three projections.
+
+This sample covers two experts. We have yet to load and test this
+checkpoint on the pair. See [our runtime results](results.md) for
+the settings we measured.
+
+### Check the Engram projections
+
+The tables and their `wkv` projections are separate. Read the
+`engram_wkv` result for layers 1 and 14 before changing checkpoints.
+
+- `mia` has a 300 MiB FP16 matrix per layer. Its 41 shard hashes match
+  [the earlier Mia revision](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw/tree/8aa45ea4118eefed38765e226634c1ea4e34279a)
+  used by ArcFlash. Check the tokenizer and config separately.
+- `plus` lists no such matrices. Its [model card](https://huggingface.co/Plus-Ten/DeepSeek-V4.1-Flash-1214-EXL3-2.8bpw/blob/3953ff76ef9b44de9ec3006c05ede2810848dfc4/README.md)
+  points to the original FP8 weights and scales in shards 47 and 48.
+  The [ArcFlash Turbo report](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/result.json)
+  lists Mia’s two FP16 projections. Its metadata omits
+  the Plus-Ten revision. The table pins the stock pack we inspected.
+- `beast` uses packed projections with an integer trellis. Check the
+  [ArcFlash settings](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
+  before enabling `ENGRAM_X8`. That path expects Mia’s float matrices.
+
+These checks never rewrite a checkpoint or change the launcher's inputs.
+
+## Which path to try
+
+- **More room for concurrent requests.** [Jay’s setup](https://github.com/jayleaton/deepseek-v41-tensorfold-spark/blob/5e5598003aba781f2a272eb8b93c9ca9317ae58c/docs/INSTALL.md)
+  saves 43.71 GiB of weight files. It uses a different shard layout.
+  Its [8K profile](https://github.com/jayleaton/deepseek-v41-tensorfold-spark/blob/5e5598003aba781f2a272eb8b93c9ca9317ae58c/config/prod-zig-flash1214.env.example)
+  needs matching kernels. Compare 4K first, then 8K at the same slot count.
+- **Fewer experts.** The 1214 `reap` pack drops 128 of 384 routed experts
+  per layer. Top-six routing stays in place. Test held-out text, tool calls
+  and images before using it. [Cerebras](https://github.com/CerebrasResearch/reap/blob/1970473c51ca3caeb98c10392f15b3a08a672974/src/reap/main.py)
+  describes the method. LibertAI provides [vision-aware calibration](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/scripts/reap_calibrate.py),
+  [conversion](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/scripts/prune_experts.py) and [checks](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/scripts/verify_prune.py).
+  Its two `legacy` packs target the earlier model. Their indexes reference
+  external shards 47 and 48. Use [the earlier base](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash)
+  with [the 256E deployment](https://github.com/Reederey87/deepseek-v41-flash-reap-2x-dgx-spark/blob/4ccddc8801757e3f26b162688ddd6bcdd0668bdb/README.md)
+  for that comparison. Matching filenames alone cannot establish compatibility.
+- **vLLM.** [sfxnz](https://github.com/sfxnz/DeepSeek-V4.1-Flash-1214-EXL3-2.78bpw-vLLM-2x-DGX-Spark/blob/4e0707f5ac43c33c3e3d530d51fcbc68cda2b3f8/README.md) uses MCG experts and native draft weights.
+  Read the [recipe](https://github.com/sfxnz/DeepSeek-V4.1-Flash-1214-EXL3-2.78bpw-vLLM-2x-DGX-Spark/blob/4e0707f5ac43c33c3e3d530d51fcbc68cda2b3f8/recipe.yaml) and [KV audit](https://github.com/sfxnz/DeepSeek-V4.1-Flash-1214-EXL3-2.78bpw-vLLM-2x-DGX-Spark/blob/4e0707f5ac43c33c3e3d530d51fcbc68cda2b3f8/docs/KV_CAPACITY_AUDIT.md).
+  [Mia’s earlier vLLM path](https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-EXL3-2x-DGX-Sparks/blob/6f7d1590ad49a2b8995188e45d7b9db31e677452/README.md) and [0xSero](https://github.com/0xSero/DeepSeek-V4.1-Flash-Two-Sparks/blob/ee688184827e50f296bfdaf4215e04d3a4f942c3/README.md)
+  use different packs. Keep those results separate.
+- **Original weights.** [ds41-fast on two Sparks](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md)
+  keeps hot experts in memory and [streams misses](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/src/tp2_expert_offload.cpp).
+  Both this checkpoint and `sfx` contain the same two raw Engram shards
+  as our lock. With those verified locally, the remaining weight files
+  total **286.12 GiB** for native or **193.75 GiB** for `sfx`.
+  Allow extra space for packing and rank copies. Measure SSD reads per
+  token separately from [parked sessions](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/scripts/nvme_kv_ctl.py).
+  For one Spark, see [0xBakeer’s keep sets](https://github.com/0xBakeer/deepseek-v41-flash-spark/blob/45a0caffc8f080f8fd32d22f4e3d4e9122e25e5f/docs/keep-sets.md)
+  and [AgentSparko’s 1017 notes](https://github.com/AgentSparko/DSV4.1-Flash-1017-REXL3-Spark-vision-experts-offload/blob/fbea348190f30a10839e20fe8a4abdef45d38ff7/docs/ENGINEERING_NOTES.md).

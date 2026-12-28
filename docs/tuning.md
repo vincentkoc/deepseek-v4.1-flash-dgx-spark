@@ -32,6 +32,92 @@ If either falls back, stop the pair and run `./prepare.sh` without the
 flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.
 
+## Two questions about one document
+
+If one caller needs both answers now, send the document once. Our
+[32K test](results.md#two-questions-about-one-document) took **11.50 s**
+to get both answers, down from 22.69 s with two parallel requests.
+We also saved [59–67% on three two-step lookups](results.md#three-questions-that-each-need-two-lookups)
+compared with three sequential requests. Keep separate requests for
+different callers, permissions or deadlines.
+
+Run this smaller example from the repository root with the leader's
+[port forwarded](setup.md#remote-clients). It checks both codes in order
+and fails if the server reports cached input. Look for `'correct': True`
+and about 8,200 prompt tokens.
+
+```sh
+python3 -B - <<'PY'
+import hashlib
+from scripts.client import MODEL, api, health
+
+if not health()["idle"]:
+    raise SystemExit("Wait for an idle pair.")
+seed, rows = 11, 586
+labels = [hashlib.sha256(f"stock-{seed}-{i}".encode()).hexdigest()[:12] for i in range(rows)]
+a, b = rows * 31 // 100, rows * 71 // 100
+body = "\n".join(f"box {i:05d} seal {code}" for i, code in enumerate(labels))
+prompt = (f"Look up the requested seal codes in this warehouse manifest.\n{body}\n"
+          f"Return only the seals for boxes {a:05d} and {b:05d} in that order, separated by one space.")
+data = dict(model=MODEL, messages=[dict(role="user", content=prompt)],
+            chat_template_kwargs=dict(enable_thinking=False))
+n = api("/v1/tokenize", data)["count"]
+data.update(temperature=0, seed=seed, max_tokens=64, draft=True,
+            stream=True, stream_options=dict(include_usage=True))
+print(api("/v1/chat/completions", data, seal=(f"{labels[a]} {labels[b]}", n)))
+PY
+```
+
+## Two independent requests
+
+Use both slots when two jobs are ready and the goal is to finish the
+pair sooner. On three fresh pairs, [two callers](results.md#two-clients)
+finished in 10.86 s together and 15.90 s sequentially. Median time from
+dispatch to an individual answer rose from 7.89 to 10.63 s.
+
+<details>
+<summary>Send two separate requests and check all 100 records</summary>
+
+From the repository root, [forward the port](setup.md#remote-clients)
+and wait for both slots. This non-streaming example prints `[50, 50]`
+and elapsed seconds. The timing study used streaming requests.
+
+```sh
+python3 -B - <<'PY'
+from concurrent.futures import ThreadPoolExecutor
+import json
+from time import monotonic
+from scripts.client import MODEL, api, health
+
+def fields(items):
+    if sorted(k for k, v in items) != ["n", "square"] or any(type(v) is not int for k, v in items):
+        raise ValueError("Expected two integer fields")
+    return dict(items)
+
+def table(start):
+    prompt = (f"Use integers {start} through {start + 49}. Return only a JSON array in order. "
+              "Each item must have exactly two integer fields, n and square, where square is n*n.")
+    data = api("/v1/chat/completions", dict(
+        model=MODEL, messages=[dict(role="user", content=prompt)],
+        temperature=0, reasoning_effort="low", max_tokens=8192))
+    choice, = data["choices"]
+    rows = json.loads(choice["message"]["content"], object_pairs_hook=fields)
+    expected = [dict(n=i, square=i*i) for i in range(start, start + 50)]
+    if data["model"] != MODEL or choice["finish_reason"] != "stop" or rows != expected:
+        raise ValueError("Incomplete or incorrect table")
+    return len(rows)
+
+if not health()["idle"]:
+    raise SystemExit("Wait for an idle pair.")
+begin = monotonic()
+with ThreadPoolExecutor(max_workers=2) as pool:
+    counts = list(pool.map(table, [5, 75]))
+print(counts, round(monotonic() - begin, 2))
+PY
+```
+
+</details>
+
 ## Repeated turns
 
 Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)
@@ -57,4 +143,123 @@ asking for a shorter reply produced three wrong counts.
 produces different weights. It needs a compatible loader and its own
 quality tests. We used the original expert set in every run.
 
-[Full reference list with code and guides](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)
+## Other engines on two Sparks
+
+For a first comparison, keep Mia’s weights and full routing. Try
+[ArcFlash Quality](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
+with snapshots off. Match the current pool, slots and prefill batch
+before testing a larger workspace. For original
+weights, follow [ds41-fast TP=2](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) and log cold expert
+reads alongside time to first text. Check the [projection formats](checkpoints.md#check-the-engram-projections)
+before switching packs.
+
+<details>
+<summary>Match our request limits in ArcFlash</summary>
+
+Use these overrides in ArcFlash’s `scripts/local.sh` with a clean
+environment and the stock Mia pack. Keep host and model paths local.
+
+```sh
+PROFILE=quality DERISKED=0 EXPERT_TOPP="" PF_EXPERT_TOPP=0
+PARALLEL=2 CONTEXT=131072 POOL_TOKENS=262144 KV_SPLIT=0
+VISION=0 SESSIONS=0 SESSION_DISK=0 DRAFTS=1
+PF_4K=1 PF_8K=0
+```
+
+For the second run, change the last line to `PF_4K=0 PF_8K=1`.
+We checked the generated settings offline. The two configurations request
+4,096 and 8,064 rows. The 8K preset also enables Engram workspace reuse.
+Compare them as profiles. Verify both ranks allocate the requested rows,
+stay above the memory floor and return the expected answers before timing.
+
+</details>
+
+**Community results.** These are selected [Spark Model Bench](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/README.md)
+runs in the 28 December 2026 snapshot, including alternate profiles.
+Each name opens the raw run card. See [our local decode results](results.md#spark-model-bench)
+for the same protocol on one rail. The prompts and deployments differ.
+
+| Pack and profile | Code tok/s | Visible code | Prose tok/s | Cold 32K | Decode | Go tests | Tasks | Short NLL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Plus-Ten 2.8 · Turbo](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/CARD.md) | 102.18 | [38.94 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/rigmark.json) | 67.99 | 5.115 s | 15/15 | 5/5 | 12/12 | 1.3057 |
+| [Plus-Ten 2.8 · Sprint](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-sprint-p5-tp2/CARD.md) | 105.42 | [42.85 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-sprint-p5-tp2/rigmark.json) | 66.84 | 5.150 s | 14/15 | 4/5 | 12/12 | 1.3057 |
+| [BeastLlama 3.0 · Quality](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/CARD.md) | 91.22 | [61.35 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/rigmark.json) | 53.63 | 6.393 s | 15/15 | 4/5 | 12/12 | 1.2988 |
+| [Native · ds41-fast](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/CARD.md) | 78.91 | [57.20 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/rigmark.json) | 53.81 | 3.943 s | 15/15 | 4/5 | 11/12 | 1.2963 |
+| [JANGHT 2.97 · Ocean’s 12](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/CARD.md) | 94.05 | [47.18 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/rigmark.json) | 66.97 | 6.644 s | 15/15 | 4/5 | 12/12 | 1.3173 |
+
+**Turbo alone passed all three checks** across the ten low-effort runs.
+All 15 streams finished, all five Go packages passed and all 12 tasks succeeded.
+Sprint had the highest code rate. Turbo showed code **3.92 s earlier**.
+Median time to finish was 48.42 s for Turbo and 52.70 s for Sprint.
+Sprint’s fourth code stream hit the 8,192-token cap. Both use
+a 0.85 expert threshold. Quality keeps all six selected experts.
+All three ran ArcFlash v1.5.0 on two ASUS GX10s.
+
+The other two runs used DGX Sparks. Native ds41-fast v0.20.0 missed the
+statement-redaction task. [Ocean’s 12](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/entry.json)
+uses a different fine-tune and skips experts. Lower prompt negative log
+likelihood (NLL) means higher probability on the reference text.
+
+<details>
+<summary>Which measurements can I compare?</summary>
+
+We rebuilt the [board](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/site/data/leaderboard.json) with its
+[pinned tools](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/build.py) and matched the published file byte for byte.
+Of 304 entries, 30 used DeepSeek V4.1 Flash in the two-device class.
+Thirteen used [Protocol 5](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json) and 1214.
+Ten specified low effort. We show five of those ten. All 13 sets of
+listed checksums matched.
+
+Code and prose rates are medians of five streams including reasoning. Visible code
+measures time to first content. Cold 32K uses time to first token.
+The decode checks cover normal completion and structured output.
+Separately, we ran each Go answer against the tests it generated under
+Go 1.26.4 with the race detector in an offline Linux ARM64 container.
+We saved the two code blocks as implementation and tests without fixes.
+Of 50 low-effort answers, 44 passed, two failed to build, three failed
+their own tests and one stopped early. The third Quality answer failed
+to build. We isolated the five build and test failures. Both compiler
+errors reproduced and all three failing tests failed on three more runs.
+These checks do not affect the board’s score. Passing tests
+written by the same model cannot establish full correctness.
+
+To get first-visible and wall times for another run, save its
+`rigmark.json` and run this in the same directory. It prints completion counts and
+median seconds to first text and finish. Prompt details, clocks, hardware and weights vary.
+
+```sh
+python3 -I -B - <<'PY'
+import json
+from statistics import median
+
+with open("rigmark.json", encoding="utf-8") as data:
+    groups = json.load(data)["decode"]
+for task, group in groups.items():
+    runs = group["runs"]
+    visible = [row["time_to_first_visible_seconds"] for row in runs]
+    if not runs or None in visible:
+        raise SystemExit(f"{task} lacks visible output")
+    print(task, group["completion_gate"], round(median(visible), 2),
+          round(median(row["wall_seconds"] for row in runs), 2))
+PY
+```
+
+</details>
+
+### One cable can carry two rails
+
+Nine of ten low-effort runs report two RDMA rails. Ocean’s 12 leaves
+the rail count unspecified. Our pair uses one at MTU 1500.
+The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) maps two RDMA devices to
+one physical port. Check which devices carry traffic on both ends before
+buying another cable. Compare payload rate and end-to-end latency
+separately. Changing the network can interrupt serving.
+
+[The switchless ring](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/switchless-ring.md) relays traffic
+between opposite ranks on four machines. Keep two ranks directly connected.
+[artik777’s experiments](https://github.com/artik777/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/blob/083215f4fc862b3e8a467eabd38003b208002436/docs/EXPERIMENTS.md) show why buffer
+sizing needs a local sweep. On that ring, 16 MiB buffers made cold 128K
+prefill slower than 4 MiB. Those settings belong to the four-node engine.
+
+[Check packs, transfer sizes and engine guides](checkpoints.md) ·
+[Earlier reference list](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)

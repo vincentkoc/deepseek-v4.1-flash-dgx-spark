@@ -4,9 +4,9 @@ Two 128 GB DGX Sparks, one 200 Gb/s RoCE v2 rail, MTU 1500, 580-series
 drivers and stock clocks. We used 1214 EXL3 with DSpark, two slots,
 a 262,144-token pool and local Engram tables. Unless a section says
 otherwise, tests used 2K prefill, full routing and no saved sessions.
-Thinking was off for the speed tests.
+Thinking was off unless a test specifies a reasoning effort.
 
-[4K prefill](#4k-prefill) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
+[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
 
 ## New prose
 
@@ -24,6 +24,169 @@ last text interval. End-to-end includes prefill and HTTP. Enabling drafts
 in a separate matched test improved median end-to-end throughput by 28.5%
 at one client and 16.9% at two. Some outputs changed. These numbers
 measure speed only.
+
+## Spark Model Bench
+
+Median time to **visible code was 46.85 seconds**. The first reasoning
+token arrived after 0.39 seconds. For interactive use, measure both.
+
+[Same prompts on two systems](#replaying-the-arcflash-code-prompts) ·
+[Reasoning budgets](#reasoning-budgets) · [Prefix reuse](#cold-input-and-immediate-replay) ·
+[Two clients](#two-clients)
+
+| Task | Decode tokens/s (min–max) | First token, s | First text, s | Finish, s | Reasoning share | Draft acceptance |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | 78.06 (71.97–82.45) | 0.389 | 46.85 | 63.07 | 70.6% | 71.2% |
+| Prose | 65.20 (55.00–69.62) | 0.386 | 32.77 | 41.27 | 70.0% | 63.3% |
+| JSON | 108.43 (106.86–112.27) | 0.385 | 3.45 | 7.45 | 39.8% | 95.4% |
+
+Five sequential streams per task, 4K prefill, full routing and low reasoning
+effort. Rates include reasoning. Times and rates are medians. Reasoning
+share is reasoning tokens divided by completion tokens. Draft acceptance
+uses accepted divided by proposed drafts. Both ratios use totals per task.
+
+All 15 requests finished normally with zero cached tokens and passed the
+[Protocol 5 decode check](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/decode5.py).
+All 250 JSON records matched. Separately, all five Go packages passed
+their 11 generated tests and 10 independent boundary and concurrency
+tests under `go test -race`. These are local measurements. We have no
+SparkIndex score.
+
+<details>
+<summary>Reproduce the inputs and check the outputs</summary>
+
+Use trial `85e5acba70765e0277e5ffe8` and comparison ID
+`one-link-85e5acba7076` with the [pinned protocol](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json).
+The generator uses seed `20260905`, temperature 0, sampling top-p 1 and
+an 8,192-token cap. We sent the generated requests on the leader, timed
+the streams locally and replayed them through the upstream validator.
+Divide the completion count minus one by the seconds between the first
+and last output events. Time visible output separately from reasoning.
+
+We ran the two generated Go blocks as source and tests with Go 1.26.4
+on Linux ARM64. We then replaced the tests and kept the implementation.
+One independent test per package checked the exact time boundary.
+A second exercised 64 concurrent callers. Go checks used an isolated
+container with no network or host mounts.
+
+</details>
+
+### Replaying the ArcFlash code prompts
+
+We replayed ten published requests on the running Mia setup. The
+request objects matched the originals, including nonces, time windows
+and sampling settings. We alternated the two sets one request at a
+time. No ArcFlash engine ran locally.
+
+| Input set | Published first text | Local first text | Published finish | Local finish | Local completions | Published Go | Local Go |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Quality](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-beastllama-quality-4m-p5-tp2/rigmark.json) | 61.35 | 49.71 | 66.95 | 65.16 (57.15–111.57) | 4/5 | 4/5 | 4/5 |
+| [Turbo](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/rigmark.json) | 38.94 | 54.98 | 48.42 | 69.19 (51.72–105.33) | 5/5 | 5/5 | 4/5 |
+
+Seconds, medians of five with local elapsed ranges. Both Go columns
+count packages passing their own tests locally under `go test -race`.
+Compare matching requests as well as the group medians. The published
+Quality run finished sooner on four of five requests, despite a higher
+median finish time. Turbo finished sooner on all five. The median
+local delay per matched request was 11.06 s for Quality and 27.68 s
+for Turbo. Both local misses involved the retry budget. One reply cut
+off, and the other compared incompatible Go types.
+
+The [published runs](tuning.md#other-engines-on-two-sparks) used two
+GX10s, two rails and different weights. The timings describe each setup
+as a whole.
+
+A separate retry of the truncated request set `thinking_budget` to
+1,536. It took 39.39 s, or 150.96 s including the first attempt.
+The package passed both generated tests and a 64-caller race check.
+After a long pause the code reset the refill schedule. Our independent
+test expected it to stay aligned with the original intervals. The prompt
+left that choice open. The table excludes this retry.
+
+### Reasoning budgets
+
+With a budget of **1,536** reasoning tokens, all six Go packages passed.
+The low-effort control hit the 8,192-token output limit on a repeat of
+the retry-budget task. That ruled out a clean comparison, so we kept
+the current settings and skipped the follow-up.
+
+| Series | Request | First text (s) | Elapsed (s) | Packages passed |
+| --- | --- | ---: | ---: | ---: |
+| A | Low | 53.88 | 70.08 (44.35–84.62) | 6/6 |
+| A | Low + 512 | 8.00 | 22.58 (20.96–24.42) | 4/6 |
+| A | Thinking off | 0.41 | 14.23 (11.42–17.79) | 5/6 |
+| B | Low | 54.14 | 70.01 (44.00–95.89) | 5/6 |
+| B | Low + 1,024 | 15.77 | 30.96 (27.47–33.73) | 5/6 |
+| B | Low + 1,536 | 23.54 | 36.99 (32.97–43.12) | 6/6 |
+
+We rotated the three settings through every order in each series.
+The six Go tasks specified a sliding window, deduplication set, retry budget,
+TTL cache, rolling counter or fixed-window quota. Medians include failed
+attempts. Parentheses show full ranges. We used 4K prefill, one stream,
+temperature 0 and no cached tokens.
+
+To try the 1,536-token setting, add these fields to one streaming chat request.
+
+```json
+{"reasoning_effort":"low","thinking_budget":1536}
+```
+
+The low control omitted `thinking_budget`. The API reported one extra
+reasoning token for each specified budget. To turn thinking off, we
+omitted both fields and used `{"chat_template_kwargs":{"enable_thinking":false}}`.
+
+A package needed two named files, a normal finish, fewer than 1,100
+words, passing generated tests and independent boundary and concurrency
+tests under the race detector. Before trying new windows, we required
+both settings to pass every case and the slowest candidate to beat
+the fastest baseline.
+
+### Cold input and immediate replay
+
+The 4K pair reported **zero cached tokens** in all nine immediate
+replays. We kept sessions off. The repeated outputs matched their
+originals in every pair.
+
+| Exact tokens | First token, cold (s) | First token, replay (s) | Cold tokens/s |
+| ---: | ---: | ---: | ---: |
+| 8,192 | 2.706 (2.700–2.710) | 2.710 (2.700–3.371) | 3,028 |
+| 32,768 | 10.311 (10.310–12.105) | 10.320 (10.301–10.326) | 3,178 |
+| 65,536 | 21.128 (21.085–22.164) | 21.729 (21.165–21.749) | 3,102 |
+
+Medians (min–max) of three pairs each. We adapted the
+[benchmark’s prefill requests](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/run.py)
+from [RigMark](https://github.com/alexellis/rigmark/blob/946394fa53db83a6865f6e3ae56594e1c299fb2a/bench.py). We used a fresh nonce per pair,
+exact token IDs and eight output tokens.
+The server rejected `cache_salt`, so we omitted it and checked cache
+usage on every response. Input rate divides tokens by time to first
+output, including HTTP. The 131,072-token slot also has to fit the
+reply. We skipped 131,072 and 262,144 input tokens.
+
+### Two clients
+
+In three rounds per setting, median total throughput rose from
+59.88 (59.53–69.84) to 85.85 (84.08–95.56) tokens/s with
+two simultaneous code requests. Per-stream decode fell from
+65.59 to 53.43 tokens/s. All nine streams spent their entire 256-token
+allowance on reasoning. No code reached either client.
+
+Two independent callers then requested 50 exact JSON records each.
+On three fresh pairs, the two requests together finished **31.7%
+sooner** than the sequential pair at the median.
+
+| Set | Dispatch | Both ready (s) | First text (s) | Per call (s) | Exact |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Six pairs | Sequential | 15.38 (13.49–16.72) | 3.43 | 7.54 | 12/12 |
+| Six pairs | Concurrent | 10.67 (9.38–12.35) | 5.08 | 10.38 | 12/12 |
+| Three new pairs | Sequential | 15.90 (15.58–16.20) | 3.84 | 7.89 | 6/6 |
+| Three new pairs | Concurrent | 10.86 (10.39–11.18) | 5.24 | 10.63 | 6/6 |
+
+Medians with full pair ranges. Pair time starts when both jobs are
+ready. Per-call time and first text start at dispatch. We alternated
+order, used low effort, 4K prefill and no cache. Each reply had to
+finish normally with the exact 50 integer pairs in order. All 36 replies
+passed. Text matched byte for byte across schedules for each of the 18
+inputs. The concurrent pair finished first in every comparison.
 
 ## Exact edits
 
@@ -98,6 +261,103 @@ total are client times. Prefill is the engine's input processing time.
 After restoring full routing with 4K prefill, we repeated the near-limit
 lookup with 122,923 uncached input tokens. The answer matched. First text
 took 44.835 s in this single run.
+
+## Two questions about one document
+
+On 4K prefill, asking for both seal codes in one response nearly halved
+the wait. We sent the same document twice in the other two cases.
+The saving came from reading less input. The engine settings stayed fixed.
+
+| Input per document | Two sequential requests | Two parallel requests | One request |
+| --- | ---: | ---: | ---: |
+| 8K · six documents | 6.127 (5.983–6.148) | 6.097 (6.012–7.445) | **3.234 (3.104–4.484)** |
+| 32K · three new documents | 22.703 (22.701–22.818) | 22.693 (22.598–23.275) | **11.498 (11.492–12.252)** |
+
+Seconds until both answers arrived, median (min–max). All **54 answers**
+matched in 45 uncached requests. At 32K the median input per pair fell
+from 65,622 to 32,823 tokens. Even the slowest combined request beat the
+fastest split pair in each group. The sample is small and covers exact
+lookups with short answers. [Run an 8K example](tuning.md#two-questions-about-one-document).
+
+<details>
+<summary>Repeat the comparison</summary>
+
+Use the example's generator with the following seeds and row counts.
+For 32K, ask for the row at 83% first and the row at 17% second.
+Use integer division. For the split test, end each prompt with
+`Return only the seal for box {i:05d}.` Both questions use the same seed.
+Start timing before submitting either request and stop after both streams
+finish. Include queue time. Exclude prompt construction and token counting.
+
+```text
+seed   rows   order (S sequential, P parallel, C combined)
+  11    586   SPC
+  19    596   PCS
+  23    590   CSP
+  31    593   CPS
+  37    596   PSC
+  47    586   SCP
+  59   2364   SPC
+  67   2371   PCS
+  73   2363   CSP
+```
+
+For the input size check, tokenize the prompt for each request.
+Compare the full answer to the expected code or ordered pair, allowing
+one trailing newline. Require zero cached and reasoning tokens.
+
+</details>
+
+### Three questions that each need two lookups
+
+For [Spark Model Bench’s tables](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/needles.py),
+each question requires finding a code in one table and looking up its
+value in another. We asked the same three questions in two ways with
+4K prefill, full routing and low reasoning effort.
+
+| Input tokens per single question | Three sequential requests, s | One request for all three, s | Time saved |
+| ---: | ---: | ---: | ---: |
+| 9,595 | 18.70 (18.54–18.85) | 6.15 (5.80–6.51) | 67.1% |
+| 19,115 | 23.78 (23.46–24.11) | 9.45 (8.88–10.01) | 60.3% |
+| 38,155 | 43.98 (43.43–44.54) | 17.86 (17.17–18.55) | 59.4% |
+| 72,325 | 79.42 (79.16–79.69) | 30.28 (29.73–30.82) | 61.9% |
+
+Median (min–max) across two table pairs per size. We alternated which
+form ran first. All **48 answers** matched in order across 32 uncached
+requests. At the largest size we sent 72,341 tokens once instead of
+216,975 in total. We summed non-streaming request times on the leader,
+excluding token counting and idle checks.
+
+<details>
+<summary>Reproduce the lookup comparison</summary>
+
+Generate two table pairs per depth with the
+[Protocol 5 settings](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json).
+Use seed `20261202`, temperature 0, top-p 1 and a 2,048-token output
+limit. Use each original prompt once in the split arm. In the combined
+arm, keep the tables and replace the question with the text below.
+Substitute the three keys in their original order.
+
+```text
+Find the codes for keys {first}, {second}, {third} in Table A, then find each code's value in Table B. Reply with the three 8-digit values in that order, separated by one space.
+```
+
+The standalone check passed all 18 questions at the first three depths.
+We ran the last six as a separate local check. The nominal 131,072
+plus the output allowance exceeds a slot. The actual prompt took
+72,325 tokens and all six answers matched. The paired experiment above
+uses the same tables and is outside the official score.
+
+</details>
+
+### When the tasks differ
+
+We also paired a 223-token edit with an independent 8K lookup.
+Across six trials per schedule, all 36 answers matched. Giving the
+edit a 50 ms lead cut its median time from 3.218 s to 2.874 s,
+but the ranges overlapped. Finishing the edit first took 1.651 s
+for the edit and raised the worst lookup time from 5.770 s to
+6.924 s. That exceeded our 10% limit. We kept the scheduler unchanged.
 
 ## Expert routing
 
