@@ -32,7 +32,8 @@ async def collect(database, campaign):
 
 
 def observations(store, campaign):
-    # The MCP projection includes metrics, but omits the hashes returned by the worker.
+    # The snapshot projects 12 metrics. Preserve the complete observation and
+    # its attempt ID for comparison with the independent worker hashes.
     ledger = NegativeMemoryLedger()
     detector = RooflinePivotDetector(RooflinePivotConfig(direction="minimize"))
     pivots, records = [], []
@@ -43,8 +44,10 @@ def observations(store, campaign):
         require(candidate in ARMS, "unexpected candidate")
         metrics = result.metrics or {}
         feedback = result.feedback or {}
-        records.append({"trial_id": trial.trial_id, "metrics": metrics, "feedback": feedback})
-        if result.status != "ok" or not clean(metrics, candidate) or not answer_ok(feedback, trial.seed, candidate):
+        records.append({"trial_id": trial.trial_id, "attempt_id": result.attempt.attempt_id,
+                        "metrics": metrics, "feedback": feedback})
+        if (result.status != "ok" or not clean(metrics, candidate)
+                or not answer_ok(feedback, trial.seed, candidate, metrics)):
             reason = KillReason.CONSTRAINT_VIOLATION if result.status == "ok" else KillReason.VERIFIER_REJECTED
             ledger.record(family="request", candidate_id=candidate, reason=reason, signature=trial.trial_id,
                           summary=f"{candidate} rejected on case {trial.seed}", evidence=f"status {result.status}")

@@ -74,7 +74,13 @@ are outside the clock. The service stays loaded throughout.
    without editing the checkout, scorer or spec.
 3. Capture the queue and compare it with the recorded observations.
    [receipt.py](receipt.py) reads the swarm MCP projections and obtains
-   output hashes from the same queue. It records failures and regressions
+   full observations from the same queue. The pinned
+   [store](https://github.com/vincentkoc/autoresearch-swarm/blob/f355bd1954695ddf70b4c0f1cc890367aa68675f/src/research_swarm/swarm/store.py#L38-L39)
+   sorts keys. The [snapshot](https://github.com/vincentkoc/autoresearch-swarm/blob/f355bd1954695ddf70b4c0f1cc890367aa68675f/src/research_swarm/swarm/report/__init__.py#L548-L555)
+   includes the first 12 metrics. Check the projected values, attempt,
+   primary latency and worker digest of the full metric set before scoring.
+   Use the named `elapsed_ms` field in the report. The CLI progress line
+   can display another counter. The reader records failures and regressions
    with the swarm's negative memory ledger. An empty pivot list does not
    establish a hardware ceiling.
 

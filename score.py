@@ -9,18 +9,19 @@ import sys
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench import ARMS, HOLDOUT, ORDERS, SEEDS, fixture, require
+from bench import ARMS, HOLDOUT, ORDERS, SEEDS, fixture, metric_digest, require
 
 
 def summary(values):
     return {"median": statistics.median(values), "min": min(values), "max": max(values)}
 
 
-def answer_ok(feedback, seed, arm):
+def answer_ok(feedback, seed, arm, metrics):
     """Compare the actual output digest to the two allowed byte strings independently."""
     target = fixture(seed)[2].encode()
     expected = {hashlib.sha256(b).hexdigest() for b in (target, target + b"\n")}
     return (feedback.get("case") == seed and feedback.get("arm") == arm
+            and feedback.get("metrics_sha256") == metric_digest(metrics)
             and feedback.get("target_sha256") == hashlib.sha256(target).hexdigest()
             and feedback.get("output_sha256") in expected)
 
@@ -86,6 +87,7 @@ def score(spec, receipt):
             [(c["seed"], c["candidate_id"]) for c in spec["candidates"]], "changed trial order")
     evaluations = sorted(snapshot["recent_evaluations"], key=lambda x: x["commit_event"]["sequence"])
     require(len(evaluations) == n and len({t["trial_id"] for t in trials}) == n
+            and len({e["id"] for e in evaluations}) == n
             and len({e["commit_event"]["sequence"] for e in evaluations}) == n
             and [r["trial_id"] for r in receipt["observations"]] == [t["trial_id"] for t in trials],
             "incomplete records or ambiguous identity")
@@ -98,11 +100,19 @@ def score(spec, receipt):
                 and not candidate["diff"] and candidate["params"] == {"arm": arm}
                 and candidate["source_revision"] == spec["options"]["base_revision"]
                 and data["trial_id"] == trial["trial_id"] and data["candidate_id"] == arm
-                and data["observed_seed"] == seed, "trial identity mismatch")
+                and data["observed_seed"] == seed and evaluation["id"] == observed["attempt_id"],
+                "trial identity mismatch")
+        # The pinned store sorts keys and the campaign snapshot exposes only
+        # the first 12. Check that exact view, then score the full hashed row.
+        metrics = observed["metrics"]
+        projected = dict(sorted(metrics.items())[:12])
+        primary = evaluation["primary_metric"]
         ok = (evaluation["eligible"] and trial["status"] == data["status"] == "ok"
-              and data["metrics"] == observed["metrics"] and data["metrics"].get("elapsed_ms") == trial["score"]
-              and answer_ok(observed["feedback"], seed, arm))
-        rows[seed, arm] = data["metrics"] if ok else {}
+              and data["metrics"] == projected and primary["name"] == "elapsed_ms"
+              and primary["direction"] == "minimize"
+              and metrics.get("elapsed_ms") == primary["value"] == trial["score"]
+              and answer_ok(observed["feedback"], seed, arm, metrics))
+        rows[seed, arm] = metrics if ok else {}
     return compare(rows, SEEDS, ARMS)
 
 
@@ -112,7 +122,7 @@ def holdout(replies, candidate):
     expected = [(s, a) for i, s in enumerate(HOLDOUT) for a in (arms[::-1] if i % 2 else arms)]
     pairs = [(row["feedback"]["case"], row["feedback"]["arm"]) for row in replies]
     require(pairs == expected, "holdout order")
-    rows = {key: row["metrics"] if answer_ok(row["feedback"], *key) else {}
+    rows = {key: row["metrics"] if answer_ok(row["feedback"], *key, row["metrics"]) else {}
             for key, row in zip(pairs, replies, strict=True)}
     return compare(rows, HOLDOUT, arms)
 

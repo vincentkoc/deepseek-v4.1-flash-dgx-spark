@@ -41,6 +41,13 @@ class BenchTest(unittest.TestCase):
             self.assertTrue(all(body == reference[0] for body in reference))
         self.assertFalse(set(bench.SEEDS) & set(bench.HOLDOUT))
 
+    def test_worker_hash_survives_numeric_round_trip(self):
+        a = {"first_text_ms": 0.17, "tokens": 3}
+        self.assertEqual(bench.metric_digest(a), bench.metric_digest({"tokens": 3.0, "first_text_ms": 0.17}))
+        self.assertNotEqual(bench.metric_digest(a), bench.metric_digest({**a, "tokens": 4}))
+        with self.assertRaises(ValueError):
+            bench.metric_digest({"tokens": True})
+
     def test_balanced_order(self):
         self.assertEqual(len(bench.ORDERS), len(bench.SEEDS))
         for position in range(3):

@@ -169,6 +169,15 @@ def run_request(payload):
     return text, metrics
 
 
+def metric_digest(metrics):
+    # The swarm serializes worker counters as floats. Hash their canonical form
+    # on the measuring host so the controller can check even unprojected values.
+    require(all(type(v) in (int, float) for v in metrics.values()), "non-numeric metric")
+    raw = json.dumps({k: float(v) for k, v in metrics.items()}, sort_keys=True,
+                     separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 def evaluate(arm, seed):
     payload, target = request(arm, seed)
     text, metrics = run_request(payload)
@@ -176,7 +185,8 @@ def evaluate(arm, seed):
     metrics["correct"] = int(text.removesuffix("\n") == target)
     expected = arm != "plain"
     metrics["executed"] = int(metrics["draft_mode"] == expected and (metrics["drafted"] > 0) == expected)
-    feedback = {"case": seed, "arm": arm, "output_sha256": hashlib.sha256(text.encode()).hexdigest(),
+    feedback = {"case": seed, "arm": arm, "metrics_sha256": metric_digest(metrics),
+                "output_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 "target_sha256": hashlib.sha256(target.encode()).hexdigest()}
     return {"metrics": metrics, "feedback": feedback,
             "input_tokens": metrics["prompt_tokens"], "output_tokens": metrics["completion_tokens"]}

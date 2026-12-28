@@ -9,9 +9,21 @@ __pycache__/
 *.key
 *.pem
 rank-secret
-settings*.json
-rank-*.json
-activation-*.json
+# Local builds, worker programs, campaign reports and rank settings can
+# contain machine identifiers. Only checked manifests and aggregate results ship.
+*.json
+!runtime.lock.json
+!weights.lock.json
+!measurements/*.json
+*.yaml
+*.yml
+*.html
+*.sha
+probe.py
+model.py
+tables.py
+serve-*.py
+*.receipt
 *.log
 *.sqlite*
 *.jsonl
