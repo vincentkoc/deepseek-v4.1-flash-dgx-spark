@@ -126,7 +126,8 @@ stay above the memory floor and return the expected answers before timing.
 
 **Community results.** These are selected [Spark Model Bench](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/README.md)
 runs in the 28 December 2026 snapshot, including alternate profiles.
-Each name opens the raw run card. None uses our exact configuration.
+Each name opens the raw run card. See [our local decode results](results.md#spark-model-bench)
+for the same protocol on one rail. The prompts and deployments differ.
 
 | Pack and profile | Code tok/s | Prose tok/s | Cold 32K first token | Decode checks | Tasks | Short NLL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

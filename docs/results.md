@@ -4,9 +4,9 @@ Two 128 GB DGX Sparks, one 200 Gb/s RoCE v2 rail, MTU 1500, 580-series
 drivers and stock clocks. We used 1214 EXL3 with DSpark, two slots,
 a 262,144-token pool and local Engram tables. Unless a section says
 otherwise, tests used 2K prefill, full routing and no saved sessions.
-Thinking was off for the speed tests.
+Thinking was off unless a test specifies a reasoning effort.
 
-[4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
+[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
 
 ## New prose
 
@@ -24,6 +24,48 @@ last text interval. End-to-end includes prefill and HTTP. Enabling drafts
 in a separate matched test improved median end-to-end throughput by 28.5%
 at one client and 16.9% at two. Some outputs changed. These numbers
 measure speed only.
+
+## Spark Model Bench
+
+Median time to **visible code was 46.85 seconds**. The first reasoning
+token arrived after 0.39 seconds. For interactive use, measure both.
+
+| Task | Decode tokens/s (min–max) | First token, s | First text, s | Finish, s | Reasoning share | Draft acceptance |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | 78.06 (71.97–82.45) | 0.389 | 46.85 | 63.07 | 70.6% | 71.2% |
+| Prose | 65.20 (55.00–69.62) | 0.386 | 32.77 | 41.27 | 70.0% | 63.3% |
+| JSON | 108.43 (106.86–112.27) | 0.385 | 3.45 | 7.45 | 39.8% | 95.4% |
+
+Five sequential streams per task, 4K prefill, full routing and low reasoning
+effort. Rates include reasoning. Times and rates are medians. Reasoning
+share is reasoning tokens divided by completion tokens. Draft acceptance
+uses accepted divided by proposed drafts. Both ratios use totals per task.
+
+All 15 requests finished normally with zero cached tokens and passed the
+[Protocol 5 decode check](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/decode5.py).
+All 250 JSON records matched. Separately, all five Go packages passed
+their 11 generated tests and 10 independent boundary and concurrency
+tests under `go test -race`. These are local measurements. We have no
+SparkIndex score.
+
+<details>
+<summary>Reproduce the inputs and check the outputs</summary>
+
+Use trial `85e5acba70765e0277e5ffe8` and comparison ID
+`one-link-85e5acba7076` with the [pinned protocol](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json).
+The generator uses seed `20260905`, temperature 0, sampling top-p 1 and
+an 8,192-token cap. We sent the generated requests on the leader, timed
+the streams locally and replayed them through the upstream validator.
+Divide the completion count minus one by the seconds between the first
+and last output events. Time visible output separately from reasoning.
+
+We ran the two generated Go blocks as source and tests with Go 1.26.4
+on Linux ARM64. We then replaced the tests and kept the implementation.
+One independent test per package checked the exact time boundary.
+A second exercised 64 concurrent callers. Go checks used an isolated
+container with no network or host mounts.
+
+</details>
 
 ## Exact edits
 
