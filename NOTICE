@@ -1,0 +1,17 @@
+DeepSeek V4.1 Flash on two DGX Sparks
+Copyright 2026 vincentkoc and contributors
+
+This independent recipe adapts the MiaAI-Lab configuration, build process
+and benchmark design for one direct link. It adds content-checked staging,
+offline builds, private rank-local storage, a restricted collective port
+range, a headless launch path and verified workload measurements.
+
+The original attributions in notices/mia.txt and notices/tensorfold.txt
+refer to the upstream projects. TensorFold's earlier MIT terms are in
+notices/tensorfold-legacy-MIT.txt. NCCL copyright and licensing terms are
+in notices/nccl-license.txt. The socket allocation change targets NVIDIA
+NCCL 2.32.7 and is local to this recipe.
+
+The Apache License, Version 2.0 in LICENSE applies to this recipe.
+Downloaded components retain their respective licenses. Consult the
+pinned projects and the model licenses before redistributing them.

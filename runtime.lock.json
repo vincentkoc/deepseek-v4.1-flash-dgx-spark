@@ -1,0 +1,49 @@
+{
+  "base": "nvcr.io/nvidia/pytorch@sha256:7531d90bcbe0e43e1f7363029c7e145ce90eebeb494a7b4695fdba0329d7c3c3",
+  "platform": "linux/arm64",
+  "sources": {
+    "mia": {
+      "repo": "MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks",
+      "commit": "1035d447827b390a0c5e188dbb744d1b74265940"
+    },
+    "tf": {
+      "repo": "ashhart/TensorFold",
+      "commit": "83b5b7f186570f74066f31454b43f499d54a8628"
+    },
+    "tfref": {
+      "repo": "ashhart/TensorFold",
+      "commit": "c4646171139ee8a3c38103eaa1699dad226ec12b"
+    },
+    "jayref": {
+      "repo": "jayleaton/deepseek-v41-tensorfold-spark",
+      "commit": "c2ff5c723979b258dd40dbbc8177d19b2911ee45"
+    },
+    "jaypatch": {
+      "repo": "jayleaton/deepseek-v41-tensorfold-spark",
+      "commit": "391d677b300d9b53e64f4265a261c0b329ea58e0"
+    },
+    "xgrammar": {
+      "repo": "mlc-ai/xgrammar",
+      "commit": "97787376faee5ed8466cfad57c99855e4ce2f6aa"
+    },
+    "dlpack": {
+      "repo": "dmlc/dlpack",
+      "commit": "bbd2f4d32427e548797929af08cfe2a9cbb3cf12"
+    }
+  },
+  "downloads": {
+    "zig.tar.xz": {
+      "url": "https://ziglang.org/download/0.17.0/zig-aarch64-linux-0.17.0.tar.xz",
+      "sha256": "9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8"
+    },
+    "jpeg.tar.gz": {
+      "url": "https://api.github.com/repos/libjpeg-turbo/libjpeg-turbo/releases/assets/383119786",
+      "sha256": "ecae8008e2cc9ade2f2c1bb9d5e6d4fb73e7c433866a056bd82980741571a022"
+    },
+    "webp.tar.gz": {
+      "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+      "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
+    }
+  },
+  "patched_tree_sha256": "08dc3fc371e2ab9e31d68a7cd1e24b90666ec1beda3ce031b00e72cd408d8383"
+}
