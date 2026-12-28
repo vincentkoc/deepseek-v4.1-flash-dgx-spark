@@ -135,6 +135,24 @@ class ChecksTest(unittest.TestCase):
             exercise.generate("prompt", 1, 1, False)
         self.assertEqual(bodies[0], bodies[1])
 
+    def test_cross_prompts_change_only_concurrency(self):
+        calls = []
+
+        def serve(body, *, barrier, finish):
+            enabled = body.pop("draft")
+            calls.append((barrier.parties, enabled, body["messages"][0]["content"]))
+            return 500, "print " + " ".join(map(str, range(100))), {
+                "completion_tokens": 256, "first_text_ms": 25, "last_text_ms": 1025,
+                "elapsed_ms": 1250, "draft_mode": int(enabled), "drafted": 120 * int(enabled),
+            }
+
+        with patch.object(exercise, "timed_request", side_effect=serve), patch("builtins.print"):
+            exercise.draft_cross("prompt")
+        expected = [(3 - n, mode, "prompt" + exercise.prose_suffix(rep, n, i))
+                    for n in (1, 2) for rep in range(1, 7) for i in range(n) for mode in (True, False)]
+        self.assertCountEqual(calls, expected)
+        self.assertEqual(len(set(calls)), 36)
+
     def test_frozen_queue(self):
         spec = campaign.definition("leader", "synthetic", "a" * 40, {})
         self.assertEqual(spec["options"]["backend"], {"warm": True, "slots": 1, "apply_diff": False})

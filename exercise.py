@@ -176,11 +176,15 @@ def prose_prompt(source):
     return ast.literal_eval(value)
 
 
-def generate(prompt, rep, streams, draft=None):
+def prose_suffix(rep, streams, i):
+    return f"ed1721ab-{rep}" if streams == 1 else f"ed1721ab-m{streams}-{rep}-{i}"
+
+
+def generate(prompt, rep, streams, draft=None, *, sources=None):
     gate = threading.Barrier(streams, timeout=15)
 
     def write(i):
-        suffix = f"ed1721ab-{rep}" if streams == 1 else f"ed1721ab-m{streams}-{rep}-{i}"
+        suffix = prose_suffix(*(sources[i] if sources else (rep, streams, i)))
         payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt + suffix}],
                    "temperature": 0, "seed": 1234, "max_tokens": 256, "stream": True,
                    "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
@@ -221,18 +225,36 @@ def draft_pairs(prompt):
                                  allow_nan=False), flush=True)
 
 
+def cross_groups():
+    """Run every measured prompt from draft_pairs at the other concurrency."""
+    for rep in range(1, 7):
+        if rep % 2:
+            yield [(rep, 1, 0), (rep + 1, 1, 0)]
+        for i in (0, 1):
+            yield [(rep, 2, i)]
+
+
+def draft_cross(prompt):
+    require(isinstance(prompt, str) and prompt, "supply the upstream benchmark source")
+    for k, sources in enumerate(cross_groups()):
+        for draft in ((False, True) if k % 2 else (True, False)):
+            result = generate(prompt, sources[0][0], len(sources), draft, sources=sources)
+            print(json.dumps({"check": "draft-cross", "draft": draft, "sources": sources,
+                              "result": result}, allow_nan=False), flush=True)
+
+
 def main(prompt=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("host")
     p.add_argument("--mia-bench", type=Path)
     p.add_argument("checks", nargs="+", choices=("ready", "tool", "messages", "reasoning", "8192", "32768",
-                                               "65536", "122880", "overlap", "prose", "draft-pairs"))
+                                               "65536", "122880", "overlap", "prose", "draft-pairs", "draft-cross"))
     args = p.parse_args()
     require(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", args.host), "alias")
     if __name__ == "__main__":
         bench = Path(__file__).with_name("bench.py").read_text()
         extra = re.sub(r"^from bench import .+$", "", Path(__file__).read_text(), flags=re.M)
-        if {"prose", "draft-pairs"}.intersection(args.checks):
+        if {"prose", "draft-pairs", "draft-cross"}.intersection(args.checks):
             require(args.mia_bench, "provide --mia-bench for the prose test")
             prompt = prose_prompt(args.mia_bench.read_bytes())
         program = "__name__='checks'\n" + bench + "\n" + extra + "\nmain(" + repr(prompt) + ")"
@@ -243,9 +265,10 @@ def main(prompt=None):
     require(socket.gethostname() == args.host and os.getuid() == 1000, "wrong host")
     methods = {"ready": ready, "tool": tool, "messages": messages, "reasoning": reasoning,
                "overlap": concurrent_edits}
+    prose_checks = {"prose": prose, "draft-pairs": draft_pairs, "draft-cross": draft_cross}
     for check in args.checks:
-        if check in ("prose", "draft-pairs"):
-            (prose if check == "prose" else draft_pairs)(prompt)
+        if check in prose_checks:
+            prose_checks[check](prompt)
             continue
         data = methods[check]() if check in methods else retrieval(int(check))
         print(json.dumps({"check": check, "result": data}, allow_nan=False), flush=True)

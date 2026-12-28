@@ -77,6 +77,23 @@ A speed claim requires nonoverlapping ranges and all 36 measured responses
 to pass. Any unmatched output limits the comparison to throughput at
 fixed length and settings. Do not claim equal quality on that evidence.
 
+### Check whether output follows concurrency
+
+If hash agreement differs between the one- and two-client tests, first
+control for the different prompt suffixes. Run the same 18 inputs at
+the opposite concurrency with each draft mode.
+
+```sh
+python3 -I -B exercise.py "$leader" draft-cross --mia-bench "$mia/tools/bench.py"
+```
+
+Each `sources` entry is the original round, client count and zero-based
+client index. Match the request by that triple and the draft flag. Check
+the prompt length and compare the output SHA-256 across the four settings
+for each input. Require actual overlap in every two-client group. Treat
+this as an output comparison only. The batches differ in size, and this
+test has no independent latency warmups or factual grading.
+
 ## Freeze and run the edit test
 
 Use Python 3.12 and the locked environment for
