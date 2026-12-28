@@ -1,0 +1,81 @@
+import copy
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+import inspect_pack as packs
+
+
+def keys(section, fmt, experts=2):
+    return {f"{section}.0.ffn.experts.{i}.w{matrix}.{suffix}": "shard"
+            for i in range(experts) for matrix in (1, 2, 3) for suffix in packs.FIELDS[fmt]}
+
+
+class TestPacks(unittest.TestCase):
+    def test_packed_and_native(self):
+        for label in ("native", "mul1", "mcg"):
+            self.assertEqual(packs.layout(keys("mtp", label), "mtp", 1, 2), label)
+
+    def test_missing_extra_or_mixed_tensors(self):
+        good = keys("layers", "mul1")
+        partial = dict(good)
+        partial.pop(next(iter(partial)))
+        for weights in (partial, keys("layers", "mul1", 3), keys("layers", "mul1", 1),
+                        {**good, **keys("layers", "mcg", 1)}, {**good, "layers.1.ffn.experts.1.w1.suh": "x"}):
+            with self.assertRaises(ValueError):
+                packs.layout(weights, "layers", 1, 2)
+
+    def test_missing_tables_and_verified_size(self):
+        f = {"size": 9, "lfs": {"sha256": "a" * 64}}
+        weights = {"x": "A", "y": "A", "vision.1": "B", "z": "C"}
+        cfg = {"n_routed_experts": 256, "num_experts_per_tok": 6, "num_hidden_layers": 40,
+               "num_nextn_predict_layers": 3, "dspark_n_routed_experts": 128, "dspark_num_experts_per_tok": 3}
+        with patch.object(packs, "layout", return_value="mul1"):
+            result = packs.inspect({"text_config": cfg}, weights, {"A": f, "B": dict(f, size=10)}, {(9, "a" * 64)})
+            self.assertEqual((result["listed_bytes"], result["matching_bytes"]), (19, 9))
+            self.assertEqual(result["missing"], ["C"])
+            self.assertEqual(result["vision_keys"], 1)
+            with self.assertRaises(ValueError):
+                packs.inspect(dict(cfg, n_routed_experts=257), weights, {}, set())
+
+    def test_pruned_vision_bias_must_match(self):
+        gate = "layers.0.ffn.gate."
+        header = {gate + "weight": {"shape": [256, 5120]}, gate + "bias": {"shape": [256]},
+                  gate + "bias_vl": {"shape": [384]}}
+        with self.assertRaisesRegex(ValueError, "router shape"):
+            packs.check_routers(header, 256, [0])
+        header[gate + "bias_vl"]["shape"] = [256]
+        packs.check_routers(header, 256, [0])
+
+    def test_only_reads_catalog_index_config_and_header(self):
+        name = "model-00006-of-00041.safetensors"
+        header = json.dumps({"x": {"data_offsets": [0, 80]}}).encode()
+        prefix = len(header).to_bytes(8, "little") + header
+        contents = {name: prefix, "config.json": b"{}", packs.INDEX: json.dumps({"weight_map": {"x": name}}).encode()}
+        catalog = {"sha": packs.PACKS["mia"][1],
+                   "siblings": [{"rfilename": k, "size": len(v) + (80 if k == name else 0)}
+                                for k, v in contents.items()]}
+
+        def probe(meta, client):
+            client.open.return_value = io.BytesIO(json.dumps(meta).encode())
+            client.open.return_value.status = 200
+            return packs.probe("mia", set())
+
+        def read(client, url, buf, size, start, end, cancel):
+            data = contents[url.split("/")[-1]]
+            self.assertLessEqual(end, len(data))
+            buf.write(data[start:end])
+
+        with patch.object(packs, "read_range", side_effect=read), patch.object(packs, "build_opener") as build, \
+                patch.object(packs, "inspect", side_effect=lambda *args: {"experts": 384}):
+            self.assertEqual(probe(catalog, build.return_value)["headers"], 1)
+            mismatch = copy.deepcopy(catalog)
+            mismatch["siblings"][0]["size"] += 1
+            with self.assertRaisesRegex(ValueError, "sample disagrees"):
+                probe(mismatch, build.return_value)
+            with self.assertRaisesRegex(ValueError, "wrong revision"):
+                probe(dict(catalog, sha="b" * 40), build.return_value)
+            contents[name] = (4 << 20).to_bytes(8, "little")
+            with self.assertRaisesRegex(ValueError, "header budget"):
+                probe(catalog, build.return_value)

@@ -57,4 +57,5 @@ asking for a shorter reply produced three wrong counts.
 produces different weights. It needs a compatible loader and its own
 quality tests. We used the original expert set in every run.
 
-[Full reference list with code and guides](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)
+[Check packs, transfer sizes and engine guides](checkpoints.md) ·
+[Earlier reference list](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)

@@ -1,0 +1,138 @@
+"""Compare public checkpoint layouts before transferring any weight data."""
+import argparse
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import threading
+from urllib.request import ProxyHandler, build_opener
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage import PublicRedirect, manifest, read_range, require
+
+PACKS = {
+    "mia": ("Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw",
+             "deadcf390b3057d7d4b359ba26dc42fb9a071635"),
+    "jay": ("jayleaton/DeepSeek-V4.1-Flash-1214-EXL3-2.25bpw",
+             "41c972505348cffc34892f03d19af5aa9225d496"),
+    "sfx": ("sfxnz/DeepSeek-V4.1-Flash-1214-EXL3",
+             "72eafca558ce82ae241ee81e9937a64e843ce26c"),
+    "reap": ("kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw",
+              "3c36b03fb951ac360c862c2aeeb808341bc3e94e"),
+    "native": ("deepseek-ai/DeepSeek-V4.1-Flash-1214",
+                "1589ebaad349c28fa53ee02584ff0b48c1728522"),
+    "legacy256": ("LibertAIDAI/DeepSeek-V4.1-Flash-REAP-256E",
+                   "76ced425f1b8200e0aae6f9a926d23396275e210"),
+    "legacy272": ("LibertAIDAI/DeepSeek-V4.1-Flash-REAP-272E",
+                   "f792019bcb369768220f01088f0f7af230786982"),
+}
+INDEX = "model.safetensors.index.json"
+FIELDS = {"mul1": ("mul1", "suh", "svh", "trellis"), "mcg": ("mcg", "suh", "svh", "trellis"),
+          "native": ("weight", "scale")}
+
+
+def layout(weights, section, layers, count):
+    groups = {}
+    for key in weights:
+        if not key.startswith(section + ".") or ".ffn.experts." not in key:
+            continue
+        match = re.fullmatch(r"\w+\.(\d+)\.ffn\.experts\.(\d+)\.(w[123]\.\w+)", key)
+        require(match, "unexpected expert key")
+        layer, expert = int(match[1]), int(match[2])
+        require(layer < layers and expert < count, "expert outside config")
+        groups.setdefault((layer, expert), set()).add(match[3])
+    require(len(groups) == layers * count, "incomplete expert coverage")
+    fields = groups[0, 0]
+    require(all(v == fields for v in groups.values()), "inconsistent expert tensors")
+    for label, suffixes in FIELDS.items():
+        if fields == {f"w{i}.{s}" for s in suffixes for i in (1, 2, 3)}:
+            return label
+    raise ValueError("unknown packing")
+
+
+def inspect(config, weights, files, known):
+    cfg = config.get("text_config", config)
+    n = cfg["n_routed_experts"]
+    require(n in (256, 272, 384) and cfg["num_experts_per_tok"] == 6
+            and cfg["num_hidden_layers"] == 40 and cfg["num_nextn_predict_layers"] == 3
+            and cfg["dspark_n_routed_experts"] == 128 and cfg["dspark_num_experts_per_tok"] == 3,
+            "unexpected model shape")
+    shards = set(weights.values())
+    present = [files[name] for name in shards if name in files]
+    require(all(f["size"] > 0 and re.fullmatch("[0-9a-f]{64}", f["lfs"]["sha256"]) for f in present),
+            "missing shard size or hash")
+    return {
+        "experts": n, "backbone": layout(weights, "layers", 40, n),
+        "mtp": layout(weights, "mtp", 3, 128),
+        "vision_keys": sum(key.startswith("vision.") for key in weights),
+        "missing": sorted(shards - files.keys()),
+        "listed_bytes": sum(f["size"] for f in present),
+        "matching_bytes": sum(f["size"] for f in present if (f["size"], f["lfs"]["sha256"]) in known),
+    }
+
+
+def check_routers(header, n, layers):
+    for layer in layers:
+        base = f"layers.{layer}.ffn.gate."
+        for key, shape in (("weight", [n, 5120]), ("bias", [n]), ("bias_vl", [n])):
+            require(header[base + key]["shape"] == shape, f"router shape mismatch in layer {layer}")
+
+
+def probe(name, known, routers=False):
+    repo, revision = PACKS[name]
+    client = build_opener(ProxyHandler({}), PublicRedirect())
+    url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
+    with client.open(url, timeout=45) as r:
+        data = r.read(1_048_577)
+        require(r.status == 200 and len(data) <= 1_048_576, "invalid catalog")
+    catalog = json.loads(data)
+    require(catalog["sha"] == revision, "wrong revision")
+    files = {f["rfilename"]: f for f in catalog["siblings"]}
+    require(len(files) == len(catalog["siblings"]), "duplicate filename")
+
+    def fetch(path, start=0, stop=None):
+        size = files[path]["size"]
+        end = size if stop is None else stop
+        require(0 <= start < end <= size and end <= 16 << 20, "metadata budget")
+        out = io.BytesIO()
+        read_range(client, f"https://huggingface.co/{repo}/resolve/{revision}/{path}", out,
+                   size, start, end, threading.Event())
+        return out.getvalue()
+
+    weights = json.loads(fetch(INDEX))["weight_map"]
+    result = inspect(json.loads(fetch("config.json")), weights, files, known)
+    # One representative expert shard by default. The first eight bytes give the JSON header length.
+    sample = "layer-05.safetensors" if name == "jay" else next(k for k in files if k.startswith("model-00006-"))
+    shards = {sample: []}
+    if routers:
+        for layer in range(40):
+            path = weights[f"layers.{layer}.ffn.gate.weight"]
+            shards.setdefault(path, []).append(layer)
+    for path, layers in shards.items():
+        require(re.fullmatch(r"[\w-]+\.safetensors", path), "unexpected shard name")
+        size = int.from_bytes(fetch(path, 0, 8), "little")
+        require(0 < size <= 3 << 20, "header budget")
+        header = json.loads(fetch(path, 8, 8 + size))
+        header.pop("__metadata__", None)
+        require(header.keys() == {k for k, shard in weights.items() if shard == path}
+                and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - 8 - size,
+                "sample disagrees with index or length")
+        check_routers(header, result["experts"], layers)
+    result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers else 0)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pack", choices=PACKS, nargs="+")
+    parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
+    args = parser.parse_args()
+    lock = manifest(Path(__file__).with_name("weights.lock.json").read_bytes())
+    known = {(f["bytes"], f["sha256"]) for group in ("model", "engram") for f in lock[group]["files"]}
+    for name in dict.fromkeys(args.pack):
+        try:
+            print(json.dumps(probe(name, known, args.routers)), flush=True)
+        except Exception as error:
+            raise SystemExit(f"{name} metadata check failed ({type(error).__name__})") from None
