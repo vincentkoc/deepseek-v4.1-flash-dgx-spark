@@ -1,0 +1,94 @@
+"""Small provenance, reproducibility and refusal fixtures without a GPU."""
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import bundle
+import engine_config
+import nccl_ports
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class BuildTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.output = self.root / "output.gz"
+        self.inputs = [("tf/code", b"sample"), ("zig.tar.xz", b"archive")]
+        self.lock = self.root / "fixture.json"
+        self.lock.write_text(json.dumps({
+            "downloads": {"zig.tar.xz": {"sha256": sha(b"archive")}},
+            "patched_tree_sha256": sha(f"{sha(b'sample')}  tf/code\n".encode()),
+        }))
+
+    def pack(self):
+        items = [(k, v, sha(v)) for k, v in self.inputs]
+        with patch.object(bundle, "LOCK", self.lock), patch.object(bundle, "inputs", return_value=items):
+            with contextlib.redirect_stdout(io.StringIO()):
+                bundle.pack(self.root, self.output)
+
+    def test_reproducible_and_exclusive(self):
+        self.pack()
+        raw = self.output.read_bytes()
+        with self.assertRaises(FileExistsError):
+            self.pack()
+        self.assertEqual(self.output.read_bytes(), raw)
+        with tarfile.open(self.output) as archive:
+            self.assertEqual(archive.getnames(), ["tf/code", "zig.tar.xz", "SHA256SUMS"])
+            for item in archive:
+                self.assertTrue(item.isfile())
+                self.assertEqual((item.uid, item.gid, item.mtime, item.mode), (0, 0, 0, 0o644))
+            self.assertEqual(archive.extractfile("SHA256SUMS").read(),
+                             "".join(f"{sha(v)}  {k}\n" for k, v in self.inputs).encode())
+        self.output = self.root / "other.gz"
+        self.pack()
+        self.assertEqual(self.output.read_bytes(), raw)
+
+    def test_mismatched_tree_or_download_leaves_no_partial(self):
+        for i, reason in enumerate(("patched tree", "download mismatch")):
+            before = self.inputs[i]
+            self.inputs[i] = (before[0], b"changed")
+            with self.assertRaisesRegex(ValueError, reason):
+                self.pack()
+            self.assertFalse(self.output.exists())
+            self.inputs[i] = before
+
+    def test_source_symlinks_refused(self):
+        tree = self.root / "tf"
+        tree.mkdir()
+        (tree / "item").symlink_to(self.lock)
+        with self.assertRaisesRegex(ValueError, "unsafe source"):
+            next(bundle.inputs(self.root))
+
+    def test_no_shell_for_unknown_config(self):
+        with patch.object(engine_config.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "unexpected Mia"):
+                engine_config.render(b"unknown config")
+            run.assert_not_called()
+
+    def test_library_range_and_pins(self):
+        self.assertEqual(f"{nccl_ports.LOW}-{nccl_ports.HIGH}", "50000-50255")
+        with self.assertRaisesRegex(ValueError, "unrecognized NCCL"):
+            nccl_ports.patch(b"unexpected")
+        with self.assertRaisesRegex(ValueError, "layout"):
+            nccl_ports.insert_once("listen listen", "listen", "")
+
+    def test_library_check_precedes_listen(self):
+        raw = (b"#include <mutex>\n  // addr port should be 0 (Any port)\n"
+               b"  SYSCHECK(listen(sock->socketDescriptor, 16384), \"listen\");\n")
+        with patch.object(nccl_ports, "BEFORE", sha(raw)):
+            code = nccl_ports.patch(raw)
+        self.assertLess(code.index(b"IP_LOCAL_PORT_RANGE"), code.index(b"// addr port"))
+        self.assertLess(code.index(b"assigned > last"), code.index(b"SYSCHECK(listen"))
+        self.assertIn(b"assigned < first", code)
+        self.assertIn(b"rankIp.s_addr == INADDR_ANY", code)
