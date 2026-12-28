@@ -59,6 +59,39 @@ If either rank falls back, stop the pair and run `./prepare.sh` without
 the flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.
 
+<details>
+<summary>Compare retrieval, edits and prose on the same inputs</summary>
+
+[Export the full set of streaming prompts](../scripts/prompts.py) without
+contacting a server. Use an empty `WORK` directory. The ds41-fast version
+omits `draft`. The two files otherwise contain the same requests and answers.
+
+```sh
+python3 -I -B scripts/prompts.py > "$WORK/tensorfold.jsonl"
+python3 -I -B scripts/prompts.py --native > "$WORK/ds41-fast.jsonl"
+```
+
+Read in file order. Each line is a group. Send only the bodies in
+`requests` to `/v1/chat/completions`. Start both requests in a `dual`
+group together and finish the group before starting the next one.
+
+- Exclude `warmup` and `workspace`. Confirm the workspace on both ranks.
+- On `measure`, compare the same seeds across two blocks of three.
+  Track time to first text at 8K and 32K. Check input length within
+  16 tokens of `prompt_tokens`. Reject cache hits and reasoning tokens.
+- For `prose` and `dual`, require 256 output tokens per stream and
+  overlapping text in the two-client case. Divide total output tokens
+  minus one per stream by seconds from earliest first to latest last text.
+- Check exact answers for edits, lookups and the twelve `holdout` tasks.
+  Trim surrounding whitespace on seals. Elsewhere allow one final newline.
+  Treat generated code as text. The last two `long` examples test
+  retrieval at 65,558 and 122,922 tokens.
+
+This gives 60 requests in 52 groups. The exporter leaves timing, server
+health and tool checks to the caller.
+
+</details>
+
 ## Two questions about one document
 
 If one caller needs both answers now, send the document once. Our

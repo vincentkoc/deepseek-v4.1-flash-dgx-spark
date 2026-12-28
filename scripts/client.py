@@ -120,8 +120,7 @@ def read_seal(stream, expected, tokens, start):
             "total_ms": round(1000 * (time.monotonic() - start))}
 
 
-def lookup(seed, rows, *, paired):
-    salt = 32768000 + seed if paired else seed
+def manifest(salt, rows):
     labels = [hashlib.sha256(f"stock-{salt}-{i}".encode()).hexdigest()[:12] for i in range(rows)]
     body = "\n".join(f"box {i:05d} seal {label}" for i, label in enumerate(labels))
     target = rows * 47 // 100
@@ -129,10 +128,15 @@ def lookup(seed, rows, *, paired):
               f"Return just the 12 lowercase hexadecimal characters of the seal for box {target:05d}.")
     if prompt.count(labels[target]) != 1:
         raise ValueError("ambiguous lookup")
+    return prompt, labels[target]
+
+
+def lookup(seed, rows, *, paired):
+    prompt, expected = manifest(32768000 + seed if paired else seed, rows)
     payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
                "chat_template_kwargs": {"enable_thinking": False}, "temperature": 0, "max_tokens": 64,
                "seed": seed, "draft": True, "stream": True, "stream_options": {"include_usage": True}}
-    return payload, labels[target]
+    return payload, expected
 
 
 def bench(index=None):
