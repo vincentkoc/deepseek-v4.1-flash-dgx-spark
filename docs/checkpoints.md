@@ -6,8 +6,9 @@ public metadata, the tensor index and a single shard header over HTTPS.
 It leaves the deployment and weight lock alone. Add `--routers` to
 check the router weight, text bias and vision bias shapes on every
 backbone layer. That reads up to 40 more headers per model.
-The optional lineage check also downloads the router rows and biases
-from Mia and REAP, about 320 MiB total. Nothing is written to disk.
+The optional lineage check reads the router rows, biases and two
+sampled experts from Mia and REAP, about 370 MiB total. It keeps the
+samples in memory.
 
 ```sh
 python3 -I -B scripts/inspect_pack.py mia jay plus beast sfx reap native
@@ -44,8 +45,14 @@ all three projections per routed expert and compares a sample header
 against the index. On `reap`, all 40 router matrices had shape
 `[256, 5120]` and both sets of biases had shape `[256]` per layer.
 All **10,240 retained router rows** matched distinct original rows in
-layer order, including the text and vision biases. This checks the router
-mapping. Expert tensors, model loading, quality and speed need separate tests. See [our runtime results](results.md) for the settings we measured.
+layer order, including the text and vision biases. We then followed the
+mapping back to Mia. Expert 127 in layer 5 came from slot 186. Expert
+255 in layer 34 came from slot 382. All 24 sampled tensors matched in
+type, shape and bytes across the three projections.
+
+This sample covers two experts. We have yet to load and test this
+checkpoint on the pair. See [our runtime results](results.md) for
+the settings we measured.
 
 ### Check the Engram projections
 

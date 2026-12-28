@@ -96,8 +96,48 @@ class TestPacks(unittest.TestCase):
             return packs.fingerprints(lambda _, a, b: buf[a:b], "a", 6, spec, 5, n)
 
         parent = rows(384)
-        self.assertEqual(packs.retained(parent, rows(256)), 256)
+        self.assertEqual(packs.retained(parent, rows(256)), list(range(256)))
         for child in (rows(256, "bias"), rows(256, "bias_vl"), parent[:255], parent[:256][::-1],
                       parent[:255] + [parent[0]]):
             with self.assertRaises(ValueError):
                 packs.retained(parent, child)
+
+    def test_expert_fingerprint_covers_all_three_projections(self):
+        header = {k: {"shape": [1], "dtype": "I16", "data_offsets": [2*i, 2*i+2]}
+                  for i, k in enumerate(keys("layers", "mul1", 1))}
+        buf = b"header" + bytes(range(24))
+
+        def read(data):
+            return packs.expert(lambda path, a, b: data[a:b], "a", 6, header, 0, 0)
+
+        baseline = read(buf)
+        self.assertEqual(len(baseline), 12)
+        for i in range(12):
+            changed = bytearray(buf)
+            changed[6 + 2*i] ^= 1
+            self.assertNotEqual(read(changed), baseline)
+        with self.assertRaisesRegex(ValueError, "short tensor"):
+            read(buf[:-1])
+        header["layers.0.ffn.experts.0.w1.svh"]["shape"] = [2]
+        self.assertNotEqual(read(buf), baseline)
+
+    def test_lineage_follows_retained_ids_and_rejects_wrong_expert(self):
+        def fixture(name, known, routers, rows):
+            for layer in range(40):
+                if name == "mia":
+                    rows[layer] = list(range(384)), lambda i: i
+                else:
+                    rows[layer] = list(range(128, 384)), lambda i: i + offset
+            return {}
+
+        with patch.object(packs, "probe", side_effect=fixture):
+            offset = 128
+            report = packs.compare_reap(set())
+            self.assertEqual(report["matched_router_rows"], 10240)
+            self.assertEqual(report["matched_experts"], [
+                {"layer": 5, "original": 255, "retained": 127},
+                {"layer": 34, "original": 383, "retained": 255},
+            ])
+            offset = 0
+            with self.assertRaisesRegex(ValueError, "expert mismatch"):
+                packs.compare_reap(set())

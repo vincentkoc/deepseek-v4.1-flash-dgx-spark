@@ -1,5 +1,6 @@
 """Inspect public checkpoint layouts and optionally compare REAP gate rows."""
 import argparse
+from functools import partial
 import hashlib
 import io
 import json
@@ -34,6 +35,8 @@ PACKS = {
                    "f792019bcb369768220f01088f0f7af230786982"),
 }
 INDEX = "model.safetensors.index.json"
+# Retained indices, not indices in the parent. Include the last slot.
+SAMPLES = {5: 127, 34: 255}
 FIELDS = {"mul1": ("mul1", "suh", "svh", "trellis"), "mcg": ("mcg", "suh", "svh", "trellis"),
           "native": ("weight", "scale")}
 
@@ -108,7 +111,21 @@ def retained(parent, child):
     index = {v: i for i, v in enumerate(parent)}
     indices = [index.get(row, -1) for row in child]
     require(-1 not in indices and sorted(set(indices)) == indices, "router or bias mismatch")
-    return len(indices)
+    return indices
+
+
+def expert(fetch, path, base, header, layer, slot):
+    tensors = {}
+    for projection in ("w1", "w2", "w3"):
+        for part in FIELDS["mul1"]:
+            key = f"{projection}.{part}"
+            spec = header[f"layers.{layer}.ffn.experts.{slot}.{key}"]
+            a, b = spec["data_offsets"]
+            require(0 <= a < b <= a + (8 << 20), "expert tensor range")
+            data = fetch(path, base + a, base + b)
+            require(len(data) == b - a, "short tensor")
+            tensors[key] = (spec["dtype"], spec["shape"], hashlib.sha256(data).digest())
+    return tensors
 
 
 def probe(name, known, routers=False, rows=None):
@@ -154,7 +171,10 @@ def probe(name, known, routers=False, rows=None):
         check_routers(header, result["experts"], layers)
         if rows is not None:
             for layer in layers:
-                rows[layer] = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
+                gate = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
+                # Keep only the two sample headers until we know the original expert IDs.
+                read = partial(expert, fetch, path, 8 + size, header, layer) if layer in SAMPLES else None
+                rows[layer] = gate, read
     result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers else 0)
     return result
 
@@ -163,7 +183,13 @@ def compare_reap(known):
     parent, child = {}, {}
     probe("mia", known, True, parent)
     result = probe("reap", known, True, child)
-    result["matched_router_rows"] = sum(retained(parent[i], child[i]) for i in range(40))
+    mapping = [retained(parent[i][0], child[i][0]) for i in range(40)]
+    result["matched_router_rows"] = sum(map(len, mapping))
+    result["matched_experts"] = []
+    for layer, slot in SAMPLES.items():
+        original = mapping[layer][slot]
+        require(parent[layer][1](original) == child[layer][1](slot), f"expert mismatch in layer {layer}")
+        result["matched_experts"].append({"layer": layer, "original": original, "retained": slot})
     return result
 
 
@@ -171,7 +197,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", choices=PACKS, nargs="+")
     parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
-    parser.add_argument("--lineage", action="store_true", help="compare REAP router and bias data with Mia (~320 MiB)")
+    parser.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
     args = parser.parse_args()
     if args.lineage and args.pack != ["reap"]:
         parser.error("--lineage requires just the reap pack")
