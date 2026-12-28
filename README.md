@@ -47,7 +47,7 @@ curl -fsS http://127.0.0.1:8888/v1/chat/completions \
 | Command | What it does |
 | --- | --- |
 | `./start.sh status` | Check both ranks and the leader's API. |
-| `./start.sh bench` | Look up a unique seal in 500 synthetic records. Print token counts and total request time. |
+| `./start.sh bench` | Time a 32K lookup. Check the answer, first text, prefill rate and total time. |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
 | `./start.sh restart` | Stop and start both ranks without rebooting either host. |

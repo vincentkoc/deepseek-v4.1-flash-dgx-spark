@@ -41,6 +41,13 @@ Each row is one uncached request. The answer had to match a unique
 | 65,582 | 25.163 s | 25.104 s | 2,612.4 | 1/1 |
 | 122,923 | 49.198 s | 49.089 s | 2,504.1 | 1/1 |
 
+Run `./start.sh bench` on an idle pair for a fresh 32K sample. The
+client sizes a synthetic manifest with the served tokenizer and checks
+a unique seal near its middle. First text includes request time through
+the first content chunk. Prefill rate uses the engine's own prefill time.
+Cached input, incomplete streams and incorrect answers fail the check.
+Tokenizer setup and SSH time are outside the timed request.
+
 The first cold launch took 569 seconds. We verified a chat completion,
 a structured tool call, Messages token accounting and a reasoning answer.
 These measurements used a site-specific launcher with the same pinned
