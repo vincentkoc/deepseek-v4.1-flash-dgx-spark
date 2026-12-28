@@ -222,9 +222,11 @@ and `DS41_NVME_KV=0` on both ranks. Enable
 Check both logs for `NVMe offload ready`, `o_direct=1` and both
 Engram layers with `uring=1`. The [drive counters](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp)
 report cumulative `cold_exp`, `cold_mib` and `nvme_wait_ms`. Separate the
-prefill and decode totals. The proxy’s `reqs` counts internal work.
-For decode bytes per token, divide the change in bytes by the tokens
-generated over that same interval.
+prefill and decode totals. The decode proxy logs every 4,000 internal
+requests. Its `reqs` counts neither API requests nor output tokens.
+Keep both logs through a clean shutdown. This version prints its
+[prefill summary](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429)
+when it releases the cold expert banks. A missing summary is inconclusive.
 
 </details>
 

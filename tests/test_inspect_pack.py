@@ -86,6 +86,53 @@ class TestPacks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "header budget"):
                 probe(catalog, build.return_value)
 
+    def test_all_headers_count_routed_draft_and_other_bytes(self):
+        weights, parts, catalog = {}, {}, []
+        for i in range(2):
+            filename = f"model-L0{i}.safetensors"
+            # Split routers across files. Put the last span first in the header.
+            header = {f"mtp.{i}.ffn.experts.0.w1.mul1": dict(data_offsets=[4, 7]),
+                      f"layers.{i+5}.ffn.experts.0.w1.mul1": dict(data_offsets=[0, 4])}
+            for layer in range(i, 40, 2):
+                for field, shape in (("weight", [384, 5120]), ("bias", [384]), ("bias_vl", [384])):
+                    pos = 7 + len(header) - 2
+                    header[f"layers.{layer}.ffn.gate.{field}"] = dict(data_offsets=[pos, pos+1], shape=shape)
+            weights.update(dict.fromkeys(header, filename))
+            blob = json.dumps(header).encode()
+            parts[filename] = len(blob).to_bytes(8, "little") + blob
+            catalog.append(dict(rfilename=filename, size=8 + len(blob) + 67))
+        parts[packs.INDEX] = json.dumps(dict(weight_map=weights)).encode()
+        parts["config.json"] = b"{}"
+        catalog.extend(dict(rfilename=p, size=len(parts[p])) for p in (packs.INDEX, "config.json"))
+
+        def read(client, url, buf, size, start, end, cancel):
+            data = parts[url.split("/")[-1]]
+            self.assertLessEqual(end, len(data))
+            buf.write(data[start:end])
+
+        result = dict(experts=384, backbone="mul1", missing=[])
+        with patch.object(packs, "read_range", side_effect=read), patch.object(packs, "build_opener") as build, \
+                patch.object(packs, "inspect", return_value=result):
+            def run():
+                meta = dict(sha=packs.PACKS["mia"][1], siblings=catalog)
+                response = io.BytesIO(json.dumps(meta).encode())
+                response.status = 200
+                build.return_value.open.return_value = response
+                return packs.probe("mia", set(), headers=True)
+
+            report = run()
+            self.assertEqual((report["routers"], report["headers"]), (40, 2))
+            self.assertEqual(report["payload_bytes"], dict(routed=8, draft=6, other=120))
+            result["missing"] = ["shard"]
+            with self.assertRaisesRegex(ValueError, "complete index"):
+                run()
+
+    def test_header_accounting_rejects_gaps_and_overlaps(self):
+        for start in (0, 2, True):
+            header = {"a": dict(data_offsets=[0, 1]), "b": dict(data_offsets=[start, 3])}
+            with self.assertRaisesRegex(ValueError, "payload span"):
+                packs.count_payload(header, {"other": 0})
+
     def test_exact_parent_rows_and_both_biases(self):
         def rows(n, bad=None):
             spec = {}

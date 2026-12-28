@@ -6,6 +6,9 @@ public metadata, the tensor index and a single shard header over HTTPS.
 It leaves the deployment and weight lock alone. Add `--routers` to
 check the router weight, text bias and vision bias shapes on every
 backbone layer. That reads up to 40 more headers per model.
+With `--headers`, the checker reads every indexed header once. It also
+checks all router shapes. The three packs below took about 87 MiB in
+indexes, configs and headers.
 The optional lineage check reads the router rows, biases and two
 sampled experts from Mia and REAP, about 370 MiB total. It keeps the
 samples in memory.
@@ -14,6 +17,7 @@ samples in memory.
 python3 -I -B scripts/inspect_pack.py mia jay plus beast sfx reap native
 python3 -I -B scripts/inspect_pack.py legacy256 legacy272
 python3 -I -B scripts/inspect_pack.py --routers reap
+python3 -I -B scripts/inspect_pack.py --headers mia plus reap
 python3 -I -B scripts/inspect_pack.py --lineage reap
 ```
 
@@ -53,6 +57,22 @@ type, shape and bytes across the three projections.
 This sample covers two experts. We have yet to load and test this
 checkpoint on the pair. See [our runtime results](results.md) for
 the settings we measured.
+
+### Where pruning saves space
+
+The 256-expert pack saves **61.38 GiB** in routed backbone tensors
+alone. It keeps the draft model at 128 experts. The table counts tensor
+payloads, including scales, from all 127 headers. It excludes headers,
+external Engram tables and the separate Plus-Ten projection copy.
+
+| Original pack | Routed experts | Draft | Other tensors |
+| --- | ---: | ---: | ---: |
+| Mia | 184.15 GiB | 6.75 GiB | 7.33 GiB |
+| Plus-Ten | 176.41 GiB | 6.75 GiB | 6.02 GiB |
+| REAP | 122.77 GiB | 6.75 GiB | 7.28 GiB |
+
+The GPU memory needed for inference also depends on weight sharding,
+the workspace and the KV pool.
 
 ### Check the Engram projections
 

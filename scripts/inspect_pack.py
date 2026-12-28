@@ -128,7 +128,23 @@ def expert(fetch, path, base, header, layer, slot):
     return tensors
 
 
-def probe(name, known, routers=False, rows=None):
+def count_payload(header, totals):
+    """Count stored bytes including quantization scales, without fetching tensor data."""
+    cursor = 0
+    for name, tensor in sorted(header.items(), key=lambda pair: pair[1]["data_offsets"]):
+        start, end = tensor["data_offsets"]
+        require(type(start) is int and type(end) is int and start == cursor <= end, "invalid payload span")
+        if name.startswith("layers.") and ".ffn.experts." in name:
+            group = "routed"
+        elif name.startswith("mtp."):
+            group = "draft"
+        else:
+            group = "other"
+        totals[group] += end - start
+        cursor = end
+
+
+def probe(name, known, routers=False, rows=None, *, headers=False):
     repo, revision = PACKS[name]
     client = build_opener(ProxyHandler({}), PublicRedirect())
     url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
@@ -155,7 +171,11 @@ def probe(name, known, routers=False, rows=None):
     field = FIELDS[result["backbone"]][0]
     sample = weights[f"layers.5.ffn.experts.0.w1.{field}"]
     shards = {sample: []}
-    if routers:
+    if headers:
+        shards = {path: [] for path in sorted(set(weights.values()))}
+        require(0 < len(shards) <= 128 and not result["missing"], "need a complete index with at most 128 shards")
+        result["payload_bytes"] = {"routed": 0, "draft": 0, "other": 0}
+    if routers or headers:
         for layer in range(40):
             path = weights[f"layers.{layer}.ffn.gate.weight"]
             shards.setdefault(path, []).append(layer)
@@ -169,13 +189,15 @@ def probe(name, known, routers=False, rows=None):
                 and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - 8 - size,
                 "sample disagrees with index or length")
         check_routers(header, result["experts"], layers)
+        if headers:
+            count_payload(header, result["payload_bytes"])
         if rows is not None:
             for layer in layers:
                 gate = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
                 # Keep only the two sample headers until we know the original expert IDs.
                 read = partial(expert, fetch, path, 8 + size, header, layer) if layer in SAMPLES else None
                 rows[layer] = gate, read
-    result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers else 0)
+    result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers or headers else 0)
     return result
 
 
@@ -197,7 +219,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", choices=PACKS, nargs="+")
     parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
-    parser.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--headers", action="store_true", help="read all shard headers and count payload bytes by group")
+    mode.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
     args = parser.parse_args()
     if args.lineage and args.pack != ["reap"]:
         parser.error("--lineage requires just the reap pack")
@@ -205,7 +229,7 @@ if __name__ == "__main__":
     known = {(f["bytes"], f["sha256"]) for group in ("model", "engram") for f in lock[group]["files"]}
     for name in dict.fromkeys(args.pack):
         try:
-            report = compare_reap(known) if args.lineage else probe(name, known, args.routers)
+            report = compare_reap(known) if args.lineage else probe(name, known, args.routers, headers=args.headers)
             print(json.dumps(report), flush=True)
         except Exception as error:
             raise SystemExit(f"{name} check failed ({type(error).__name__})") from None
