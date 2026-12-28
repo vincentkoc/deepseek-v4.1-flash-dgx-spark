@@ -1,20 +1,16 @@
 """Build one checked release on the arm64 host. Everything crosses stdin/stdout."""
-import argparse
 from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-if __name__ == "__main__":
-    sys.path.insert(0, str(HERE))
 from rank_runtime import PROFILE
-from release import KINDS, private, require, sha_file, snapshot, unpack
+from release import private, require, sha_file, snapshot, unpack
 from stage import manifest
 
 BUILD = """set -euo pipefail
@@ -112,16 +108,3 @@ def build(opts):
         finally:
             os.close(fd)
     return {"kind": opts.kind, "file": name, "sha256": digest, "bytes": size, "verified": proof}
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=KINDS)
-    parser.add_argument("source", type=Path, help="input bundle, or engine release for aot and assets")
-    parser.add_argument("sha256", help="previously recorded source digest")
-    parser.add_argument("out", type=Path, help="existing private output directory")
-    parser.add_argument("--flags", type=Path, help="engine_config.py output for aot and assets")
-    parser.add_argument("--aot", nargs=2, metavar=("ARCHIVE", "SHA256"))
-    parser.add_argument("--model", type=Path, help="verified model directory for the assets phase")
-    os.umask(0o077)
-    print(json.dumps(build(parser.parse_args())))

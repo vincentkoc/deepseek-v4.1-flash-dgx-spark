@@ -1,8 +1,5 @@
 """Render identical, checked TensorFold flags for AOT and both ranks."""
-import argparse
 import hashlib
-import json
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -53,10 +50,3 @@ def render(raw):
     if flags.get("TF_TP_WORLD") != "2" or flags.get("TF_COMM_BACKEND") != "roce":
         raise ValueError("unexpected topology")
     return flags
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path)
-    args = parser.parse_args()
-    print(json.dumps(render(args.config.read_bytes()), indent=2, sort_keys=True))

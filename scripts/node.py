@@ -1,0 +1,232 @@
+"""Per-host operations for prepare.sh and start.sh. Runs as the Spark user."""
+import contextlib
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+import bundle
+import engine_config
+import offline
+import pack_tables
+import rank_unit
+import sources
+import stage
+from collective import cable
+from rank_runtime import available
+from release import install, private, require, sha_file
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path.home() / "models/deepseek-1214"
+WEIGHTS = (HERE / "weights.lock.json").read_bytes()
+KINDS = ("engine", "collectives", "assets")
+
+
+def read(*args):
+    return subprocess.check_output(args, text=True, timeout=12).strip()
+
+
+def link(interface):
+    choices = []
+    for path in Path("/sys/class/infiniband").glob("*/ports/1/gids/*"):
+        try:
+            ip = ipaddress.IPv6Address(path.read_text().strip()).ipv4_mapped
+            if not ip or not ip.is_private or ip.is_loopback:
+                continue
+            port, gid = path.parents[1], int(path.name)
+            nic = (port / "gid_attrs/ndevs" / path.name).read_text().strip()
+            if interface and nic != interface:
+                continue
+            mac = (Path("/sys/class/net") / nic / "address").read_text().strip()
+            seal = hashlib.sha256(f"{ip}/{mac}".encode()).hexdigest()
+            network = [nic, port.parents[1].name, gid]
+            cable(*network, seal)
+            choices.append(dict(network=network, seal=seal, ip=str(ip)))
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            continue
+    require(len(choices) == 1, "expected one private /30 RoCE v2 link, check interface and GID")
+    return choices[0]
+
+
+def status(prove=False):
+    fields = "LoadState,ActiveState,Description,MainPID,InvocationID"
+    result = subprocess.run(["systemctl", "show", "--all", "--property=" + fields, rank_unit.UNIT],
+                            text=True, stdout=subprocess.PIPE, timeout=12)
+    unit = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    if unit.get("LoadState") == "not-found" and result.returncode in (0, 4):
+        return None
+    result.check_returncode()
+    require(set(unit) == set(fields.split(",")), "incomplete service status")
+    if unit["ActiveState"] == "active":
+        pid = int(unit["MainPID"])
+        process = Path("/proc") / str(pid)
+        argv = (process / "cmdline").read_bytes().split(b"\0")[:-1]
+        digest = argv[-1].decode()
+        expected = rank_unit.service_argv(ROOT, digest)[-7:]
+        require(process.stat().st_uid == 1000 and argv == list(map(os.fsencode, expected))
+                and ("0::/system.slice/" + rank_unit.UNIT) in (process / "cgroup").read_text().splitlines(),
+                "service ownership changed")
+        unit["digest"] = digest
+        if prove:
+            log = read("journalctl", "--quiet", "--no-pager", "-o", "cat",
+                       "_SYSTEMD_INVOCATION_ID=" + unit["InvocationID"])
+            events = {json.loads(line[7:])["event"] for line in log.splitlines() if line.startswith("tf1214 ")}
+            require({"native-ib", "native-adapter", "tp-roce", "roce-gid"} <= events
+                    and events.intersection({"engram-uring", "engram-read"}), "missing RoCE or Engram proof")
+    return unit
+
+
+def inspect_host(interface, leader, preparing):
+    require(sys.version_info >= (3, 11), "Python 3.11 or newer required")
+    require(platform.machine() == "aarch64" and platform.system() == "Linux", "Linux arm64 required")
+    require(ROOT.resolve() == ROOT and Path.home().stat().st_dev == Path("/").stat().st_dev,
+            "home must use local root storage")
+    require(not status(), "service exists, check status first")
+    require(not Path("/etc/nccl.conf").exists(), "unexpected system NCCL configuration")
+    require("GB10" in read("nvidia-smi", "--query-gpu=name", "--format=csv,noheader"), "GB10 required")
+    require(not read("nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"), "busy GPU")
+    require(available() >= 110 * 1024, "free at least 110 GiB of memory per Spark")
+    if preparing and leader:
+        require(all(shutil.which(n) for n in ("git", "curl", "bash", "docker")), "missing build tool")
+        read("docker", "version", "--format", "{{.Server.Version}}")
+    if os.path.lexists(ROOT):
+        private(ROOT, directory=True)
+    disk = shutil.disk_usage(Path.home()).free
+    require(disk > 135 << 30, "not enough room for prepared weights")
+    if preparing and not ROOT.exists():
+        require(disk >= (900 if leader else 650) << 30, "check first-build disk budget")
+    key = ROOT / "runtime/rank-secret"
+    if os.path.lexists(key):
+        require(private(key).st_size == 45 and key.stat().st_mode & 0o777 == 0o600, "rank key metadata")
+    return dict(**link(interface), home=str(Path.home()), key=key.exists(), free_gib=disk >> 30)
+
+
+def build():
+    # Stage and verify all weights before packing or distributing anything.
+    stage.run(ROOT, WEIGHTS, stage.GROUPS, False, 4)
+    receipt = ROOT / ("build-" + rank_unit.PROFILE[:16] + ".json")
+    if receipt.exists():
+        private(receipt)
+        result = json.loads(receipt.read_bytes())
+        for kind in KINDS:
+            item = result["releases"][kind]
+            path = archive(kind, item)
+            require(private(path).st_size == item["bytes"] and sha_file(path) == item["sha256"],
+                    "cached release changed")
+        return result
+    lock = json.loads(bundle.LOCK.read_bytes())
+    subprocess.run(["docker", "pull", "--platform", lock["platform"], lock["base"]], check=True,
+                   stdout=sys.stderr)
+    with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+        scratch = Path(directory)
+        inputs = scratch / "inputs"
+        sources.fetch(inputs)
+        flags = engine_config.render((inputs / "mia/scripts/config.sh").read_bytes())
+        artifacts = {}
+        for kind in ("engine", "collectives", "aot", "assets"):
+            print("Building", kind, flush=True)
+            opts = SimpleNamespace(kind=kind, out=scratch, flags=None, aot=None, model=None)
+            if kind in ("engine", "collectives"):
+                opts.source = scratch / (kind + ".tar.gz")
+                opts.sha256 = bundle.pack(inputs, opts.source, kind == "collectives")
+            else:
+                opts.flags = scratch / "flags.json"
+                opts.flags.write_text(json.dumps(flags))
+                opts.source = scratch / artifacts["engine"]["file"]
+                opts.sha256 = artifacts["engine"]["sha256"]
+                if kind == "assets":
+                    opts.model = ROOT / "model"
+                    opts.aot = (scratch / artifacts["aot"]["file"], artifacts["aot"]["sha256"])
+            artifacts[kind] = offline.build(opts)
+        for kind in KINDS:
+            item = artifacts[kind]
+            name = item.pop("file")
+            item.pop("kind")
+            if not os.path.lexists(ROOT / name):
+                os.link(scratch / name, ROOT / name)
+            require(sha_file(ROOT / name) == item["sha256"], "release collision")
+        result = dict(flags=flags, releases={k: artifacts[k] for k in KINDS})
+        tmp = scratch / "receipt"
+        tmp.write_text(json.dumps(result))
+        os.link(tmp, receipt)
+    return result
+
+
+def archive(kind, item):
+    require(kind in KINDS and re.fullmatch("[a-f0-9]{64}", item["sha256"])
+            and 0 < item["bytes"] < 2 << 30, "bad archive")
+    prefix = "assets" if kind == "assets" else "release"
+    return ROOT / (prefix + "-" + item["sha256"] + ".tar.gz")
+
+
+def copy_release(kind, item, receiving):
+    dest = archive(kind, item)
+    if not receiving:
+        require(private(dest).st_size == item["bytes"], "wrong archive size")
+        with dest.open("rb") as source:
+            shutil.copyfileobj(source, sys.stdout.buffer, 1 << 20)
+        return
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private(ROOT, directory=True)
+    with tempfile.NamedTemporaryFile(dir=ROOT) as tmp:
+        left = item["bytes"]
+        while left:
+            chunk = sys.stdin.buffer.read(min(left, 1 << 20))
+            require(chunk, "short release")
+            tmp.write(chunk)
+            left -= len(chunk)
+        require(not sys.stdin.buffer.read(1), "oversized release")
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        require(sha_file(Path(tmp.name)) == item["sha256"], "corrupt transfer")
+        if not os.path.lexists(dest):
+            os.link(tmp.name, dest)
+
+
+def install_all(releases):
+    for kind in KINDS:
+        item = releases[kind]
+        info = install(ROOT, kind, item["sha256"], item["bytes"])
+        require(info == item["verified"], "release differs from build")
+
+
+def pack(releases):
+    engine = ROOT / "runtime" / ("engine-" + releases["engine"]["sha256"])
+    return pack_tables.pack_tables(ROOT, engine, WEIGHTS)
+
+
+def prepare(plan, expected):
+    code, assets = rank_unit.prepare_local(ROOT, plan, expected)
+    digest = hashlib.sha256(code).hexdigest()
+    rank_unit.publish(ROOT, code, digest)
+    return dict(digest=digest, assets=assets)
+
+
+def check_program(digest):
+    require(re.fullmatch("[a-f0-9]{64}", digest), "bad rank digest")
+    program = ROOT / "runtime" / ("serve-" + digest + ".py")
+    require(private(program).st_size < 100000 and sha_file(program) == digest, "rank program changed")
+
+
+def dispatch(host, action, args):
+    require(socket.gethostname() == host and os.getuid() == os.getgid() == 1000
+            and Path(pwd.getpwuid(1000).pw_dir) == Path.home(), "wrong Spark or user")
+    if action == "send":
+        copy_release(*args, False)
+        return
+    actions = {"check": inspect_host, "build": build, "receive": lambda *a: copy_release(*a, True),
+               "install": install_all, "pack": pack, "prepare": prepare, "status": status,
+               "verify": check_program}
+    with contextlib.redirect_stdout(sys.stderr):
+        result = actions[action](*args)
+    print(json.dumps(result))

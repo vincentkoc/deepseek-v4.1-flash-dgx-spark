@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Check the actual mul1 assets and packed rank directory, independent of prepared images."""
-import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import struct
-import sys
 
 # Each 1214 Engram layer has 24 hash columns. The first 12 go to rank 0.
 # Sum the next 48 distinct primes >= 16,000,000 in groups of 12, as in
@@ -120,34 +117,3 @@ def pair(left, right):
         require(set(report["tables"]) == expected and all(
             re.fullmatch(r"[0-9a-f]{64}", h) for h in report["tables"].values()), "wrong tables")
     return {"ranks": [0, 1], "assets": left["assets"], "tables": 4}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    if sys.argv[1:2] == ["--pair"]:
-        parser.add_argument("--pair", nargs=2, required=True, type=Path)
-        try:
-            print(json.dumps(pair(*(json.loads(read(p)) for p in parser.parse_args().pair))))
-        except (ValueError, KeyError, TypeError, OSError):
-            print("pair check failed", file=sys.stderr)
-            return 1
-        return 0
-    parser.add_argument("rank", type=int, choices=(0, 1))
-    parser.add_argument("tables", type=Path)
-    parser.add_argument("assets", type=Path)
-    parser.add_argument("--context", type=int, required=True)
-    parser.add_argument("--lock", type=Path, default=Path(__file__).with_name("weights.lock.json"))
-    args = parser.parse_args()
-    try:
-        require(0 < args.context <= 1048576, "wrong context")
-        summary = assets(args.assets, args.context, read(args.lock))
-        checks = tables(args.tables, args.rank)
-        print(json.dumps({"rank": args.rank, "assets": summary, "tables": checks}, sort_keys=True))
-    except (ValueError, KeyError, OSError, TypeError, struct.error, OverflowError) as exc:
-        print(f"rank check failed ({type(exc).__name__})", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

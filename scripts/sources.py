@@ -1,18 +1,14 @@
 """Materialize pinned, public build inputs outside any checkout."""
-import argparse
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-if __name__ == "__main__":
-    sys.path.insert(0, str(HERE))
 from bundle import LOCK, require
 from engine_config import CONFIG_SHA
 
@@ -137,11 +133,3 @@ def fetch(base):
         download(item["url"], path, binary=name == "jpeg.tar.gz")
         with path.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"], "download mismatch")
-    print("Patched inputs ready. Run bundle.py for both final tree checks.")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", type=Path)
-    os.umask(0o077)
-    fetch(parser.parse_args().inputs.absolute())

@@ -1,5 +1,4 @@
 """Pack verified, already patched public sources for the offline arm64 build."""
-import argparse
 from contextlib import contextmanager
 import gzip
 import hashlib
@@ -103,13 +102,4 @@ def pack(base, output, nccl=False):
                 require(source.hexdigest() == expected, "patched tree mismatch")
                 add(archive, "SHA256SUMS", b"".join(checksums))
     with output.open("rb") as result:
-        print(hashlib.file_digest(result, "sha256").hexdigest(), output.stat().st_size)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
-    parser.add_argument("--nccl", action="store_true", help="build the private NCCL input instead")
-    opts = parser.parse_args()
-    pack(opts.source.resolve(), opts.output, opts.nccl)
+        return hashlib.file_digest(result, "sha256").hexdigest()

@@ -1,9 +1,7 @@
 """Install a pinned release privately on local NVMe, without root or host changes."""
-import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -143,15 +141,3 @@ def install(root, kind, digest, size, verify_only=False):
                 return info
     finally:
         os.close(fd)
-
-
-if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("root", type=Path)
-    p.add_argument("kind", choices=KINDS)
-    p.add_argument("sha256")
-    p.add_argument("bytes", type=int)
-    p.add_argument("--verify", action="store_true")
-    args = p.parse_args()
-    os.umask(0o077)
-    print(json.dumps(install(args.root, args.kind, args.sha256, args.bytes, args.verify)))

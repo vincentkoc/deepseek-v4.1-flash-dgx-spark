@@ -1,0 +1,321 @@
+"""One controller, two independent SSH routes. All persistent state stays local to each owner."""
+import argparse
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+HERE = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(HERE))
+
+import check_rank
+import pair_control
+import rank_key
+import rank_unit
+import transfer
+from release import private, require
+from transport import ssh_command
+
+STATE = HERE.parent / ".spark"
+FILES = """node.py bundle.py engine_config.py sources.py offline.py stage.py release.py
+collective.py check_rank.py pack_tables.py rank_unit.py rank_runtime.py runtime.lock.json
+weights.lock.json nccl_ports.py build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
+
+# Send only named recipe sources over stdin. The remote never receives local
+# settings, controller state, the checkout or a login key.
+BOOT = """import json,os,sys,tempfile,re
+from pathlib import Path
+os.umask(0o077)
+host,action,args,files=json.loads(sys.stdin.buffer.readline(1<<20))
+with tempfile.TemporaryDirectory(dir=Path.home()) as d:
+    for name,source in files.items():
+        if not re.fullmatch(r'[a-z][a-z0-9_.]+',name): raise SystemExit('invalid filename')
+        with (Path(d)/name).open('x') as f: f.write(source)
+    sys.path.insert(0,d)
+    import node
+    try: node.dispatch(host,action,args)
+    except Exception as e:
+        reason = str(e) if type(e) is ValueError and re.fullmatch(r'[a-zA-Z0-9 /.,_-]{1,96}',str(e)) else type(e).__name__
+        raise SystemExit(action+' failed on '+host+' ('+reason+')') from None
+"""
+
+
+def settings(path):
+    cfg = tomllib.loads(path.read_text())
+    require(set(cfg) in ({"leader", "follower"}, {"leader", "follower", "interface"}), "check local.toml keys")
+    hosts = (cfg["leader"], cfg["follower"])
+    for host in hosts:
+        ssh_command(host, "true")
+    nic = cfg.get("interface", "")
+    require(hosts[0] != hosts[1] and re.fullmatch(r"[a-zA-Z0-9_.-]{0,15}", nic), "check hosts and interface")
+    return hosts, nic
+
+
+def save(name, data):
+    with tempfile.TemporaryDirectory(dir=STATE) as folder:
+        tmp = Path(folder) / name
+        with tmp.open("xb") as out:
+            out.write(json.dumps(data).encode())
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, STATE / name)
+
+
+def load(name, hosts):
+    path = STATE / name
+    if not path.exists():
+        return None
+    private(path)
+    data = json.loads(path.read_bytes())
+    require(data["hosts"] == list(hosts), "local.toml differs from saved pair")
+    return data
+
+
+def packet(host, action, args):
+    files = {name: (HERE / name).read_text() for name in FILES}
+    data = json.dumps([host, action, args, files]).encode() + b"\n"
+    require(len(data) < 1 << 20, "recipe packet too large")
+    return data
+
+
+def remote(host):
+    return ssh_command(host, "/usr/bin/python3", "-I", "-B", "-c", BOOT)
+
+
+def call(host, action, *args):
+    return json.loads(subprocess.check_output(remote(host), input=packet(host, action, args)))
+
+
+def client(host, command):
+    cmd = ssh_command(host, "/usr/bin/python3", "-I", "-B", "-c", (HERE / "client.py").read_text(),
+                      host, command)
+    return json.loads(subprocess.check_output(cmd, stdin=subprocess.DEVNULL, timeout=145))
+
+
+def relay(hosts, kind, receipt):
+    leader, follower = hosts
+    with subprocess.Popen(remote(leader), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as src, \
+            subprocess.Popen(remote(follower), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as dst:
+        try:
+            src.stdin.write(packet(leader, "send", [kind, receipt]))
+            src.stdin.close()
+            dst.stdin.write(packet(follower, "receive", [kind, receipt]))
+            while chunk := src.stdout.read(1 << 20):
+                dst.stdin.write(chunk)
+            dst.stdin.close()
+            require(src.wait() == 0 and dst.wait() == 0 and json.load(dst.stdout) is None,
+                    "release transfer failed")
+        finally:
+            for proc in (src, dst):
+                if proc.poll() is None:
+                    proc.terminate()
+
+
+def inspect_pair(hosts, nic, preparing):
+    nodes = [call(host, "check", nic, i == 0, preparing) for i, host in enumerate(hosts)]
+    a, b = nodes
+    net = ipaddress.ip_network(a["ip"] + "/30", strict=False)
+    require({a["ip"], b["ip"]} == set(map(str, net.hosts())) and a["network"] == b["network"]
+            and a["seal"] != b["seal"], "need matching endpoints on one direct /30")
+    require(a["key"] == b["key"], "rank key only present on one host, inspect before proceeding")
+    for host, node in zip(hosts, nodes):
+        print(f"{host} ready, {node['free_gib']} GiB free", flush=True)
+    return nodes
+
+
+def prepare(hosts, nic, check):
+    nodes = inspect_pair(hosts, nic, True)
+    if check:
+        return
+    leader = hosts[0]
+    print("1/4  Verify weights and build TensorFold on the leader.", flush=True)
+    build = call(leader, "build")
+    releases = build["releases"]
+    print("2/4  Install and check both copies of the runtime.", flush=True)
+    for kind in ("engine", "collectives", "assets"):
+        relay(hosts, kind, releases[kind])
+    for host in hosts:
+        call(host, "install", releases)
+
+    def copy(job, files=None):
+        item = releases["collectives"]
+        code = transfer.prepare(job, hosts, [n["seal"] for n in nodes], *nodes[0]["network"],
+                                (item["sha256"], item["bytes"]), files)
+        digest = hashlib.sha256(code).hexdigest()
+        with tempfile.NamedTemporaryFile(dir=STATE) as worker:
+            worker.write(code)
+            worker.flush()
+            pair_control.run_pair(*hosts, Path(worker.name), digest, 150 if job == "probe" else 7200)
+
+    print("3/4  Test RoCE, copy weights and pack local Engram tables.", flush=True)
+    copy("probe")
+    copy("model")
+    tables = call(leader, "pack", releases)
+    copy("tables-r1", tables[1])
+    print("4/4  Verify both ranks and install their launchers.", flush=True)
+    ranks = []
+    for rank, (host, node) in enumerate(zip(hosts, nodes)):
+        plan = dict(host=host, rank=rank, network=node["network"], seal=node["seal"], **build)
+        result = call(host, "prepare", plan, tables[rank])
+        ranks.append(dict(home=node["home"], seal=node["seal"], **result))
+    check_rank.pair(*(dict(rank=i, assets=rank["assets"],
+                           tables={f["name"]: f["sha256"] for f in tables[i] if f["name"].endswith(".bin")})
+                      for i, rank in enumerate(ranks)))
+    if not nodes[0]["key"]:
+        rank_key.create(*hosts)
+    save("pair.json", dict(hosts=hosts, ranks=ranks))
+    print("Prepared. Run ./start.sh")
+
+
+def admin(host, *argv):
+    sudo = ["/usr/bin/sudo"]
+    if not sys.stdin.isatty():
+        sudo.append("-n")
+    cmd = ssh_command(host, *sudo, "--", *argv)
+    if sys.stdin.isatty():
+        cmd[1] = "-t"
+    subprocess.run(cmd, check=True)
+
+
+def owned(unit, activation, rank):
+    require(unit and activation and unit["Description"] == activation["description"]
+            and unit["ActiveState"] == "active" and unit["LoadState"] == "loaded"
+            and int(unit["MainPID"]) > 1 and re.fullmatch("[0-9a-f]{32}", unit["InvocationID"]),
+            "unrecognized service, inspect systemctl status " + rank_unit.UNIT)
+    require(unit["digest"] == activation["digests"][rank], "rank program changed")
+    identity = [unit["InvocationID"], unit["MainPID"]]
+    old = activation["units"][rank]
+    require(old is None or identity == old, "service was replaced")
+    return identity
+
+
+def stop(hosts):
+    activation = load("active.json", hosts)
+    units = [call(host, "status") for host in hosts]
+    for rank, unit in enumerate(units):
+        if unit:
+            owned(unit, activation, rank)
+
+    for rank, host in enumerate(hosts):
+        unit = call(host, "status")
+        if unit:
+            require(units[rank] and owned(unit, activation, rank) == owned(units[rank], activation, rank),
+                    "service changed")
+            if rank == 0:
+                require(client(host, "health")["idle"], "leader is busy or warming, check status first")
+            admin(host, "/usr/bin/systemctl", "stop", rank_unit.UNIT)
+    require(all(call(host, "status") is None for host in hosts), "service still present")
+    if activation:
+        (STATE / "active.json").unlink()
+    print("Both ranks stopped.")
+
+
+def start(hosts, nic):
+    pair = load("pair.json", hosts)
+    require(pair, "run ./prepare.sh first")
+    nodes = inspect_pair(hosts, nic, False)
+    commands = []
+    for host, node, rank in zip(hosts, nodes, pair["ranks"], strict=True):
+        require(node["key"] and node["seal"] == rank["seal"] and node["home"] == rank["home"],
+                "rank key missing or host changed")
+        call(host, "verify", rank["digest"])
+        commands.append(rank_unit.service_argv(Path(node["home"]) / "models/deepseek-1214", rank["digest"]))
+    label = "DeepSeek-1214-" + secrets.token_hex(16)
+    activation = dict(hosts=hosts, description=label, units=[None, None], digests=[c[-1] for c in commands])
+    save("active.json", activation)
+    try:
+        for i in (1, 0):
+            argv = commands[i]
+            print("Starting", hosts[i], flush=True)
+            admin(hosts[i], argv[0], "--description=" + label, *argv[1:])
+            activation["units"][i] = owned(call(hosts[i], "status"), activation, i)
+            save("active.json", activation)
+        print("Waiting for both ranks. First load can take several minutes.", flush=True)
+        deadline = time.monotonic() + 1800
+        while time.monotonic() < deadline:
+            ready = client(hosts[0], "health")["ready"]
+            for i, host in enumerate(hosts):
+                owned(call(host, "status", ready), activation, i)
+            if ready:
+                require(client(hosts[0], "smoke")["correct"], "smoke test failed")
+                print("Ready. The leader serves http://127.0.0.1:8888/v1")
+                return
+            time.sleep(10)
+        raise TimeoutError("ranks did not become ready in 30 minutes")
+    except (Exception, KeyboardInterrupt):
+        print("Startup interrupted. Check ./start.sh status before ./stop.sh.", file=sys.stderr)
+        raise
+
+
+def status(hosts, bench):
+    activation = load("active.json", hosts)
+    both = True
+    for i, host in enumerate(hosts):
+        unit = call(host, "status")
+        if unit is None:
+            both = False
+            print(host, "stopped")
+        else:
+            owned(unit, activation, i)
+            print(host, "active")
+    if both:
+        health = client(hosts[0], "health")
+        print("API", "ready" if health["ready"] else "warming or unavailable")
+    if bench:
+        require(both and health["idle"], "need an idle, ready pair")
+        print(json.dumps(client(hosts[0], "bench")))
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("prepare").add_argument("--check", action="store_true", help="check prerequisites only")
+    commands.add_parser("start").add_argument("mode", nargs="?", choices=("status", "restart", "bench"))
+    commands.add_parser("stop")
+    args = parser.parse_args()
+    path = HERE.parent / "local.toml"
+    require(path.is_file(), "copy scripts/local.example.toml to local.toml and set both hosts")
+    hosts, nic = settings(path)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    private(STATE, directory=True)
+    lock = os.open(STATE, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.action == "prepare":
+            prepare(hosts, nic, args.check)
+        elif args.action == "stop":
+            stop(hosts)
+        elif args.mode in ("status", "bench"):
+            status(hosts, args.mode == "bench")
+        else:
+            if args.mode == "restart":
+                stop(hosts)
+            start(hosts, nic)
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"Remote command failed (exit {exc.returncode}).")
+    except TimeoutError as exc:
+        sys.exit(str(exc))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.exit(f"Operation interrupted ({type(exc).__name__}). Check the SSH route and controller state.")
+    except (ValueError, RuntimeError) as exc:
+        sys.exit(str(exc))
+    except (TypeError, IndexError, KeyError):
+        sys.exit("Invalid settings or incomplete remote reply. Check both ranks.")

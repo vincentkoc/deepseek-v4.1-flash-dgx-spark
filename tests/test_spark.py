@@ -1,0 +1,203 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import client
+import node
+import spark
+
+HOSTS = ("spark-a", "spark-b")
+
+
+def node_info(i):
+    return dict(home="/home/operator", ip=f"192.0.2.{i + 1}", key=True, free_gib=950,
+                network=["nic", "hca", 3], seal=str(i) * 64)
+
+
+class Transport(unittest.TestCase):
+    def test_isolated_guest_packet_imports_every_dependency(self):
+        data = spark.packet(HOSTS[0], "status", [])
+        files = json.loads(data)[3]
+        self.assertIn("nccl_ports.py", files)
+        self.assertNotIn("local.toml", files)
+        self.assertNotIn("spark.py", files)
+        self.assertEqual(files["weights.lock.json"].encode(), node.WEIGHTS)
+        # Replace only the final dispatch. Execute the exact import, extraction and framing path.
+        boot = spark.BOOT.replace("node.dispatch(host,action,args)", "print(node.rank_unit.UNIT)")
+        with tempfile.TemporaryDirectory() as directory:
+            p = subprocess.check_output([sys.executable, "-I", "-B", "-c", boot], input=data,
+                                        env={**os.environ, "HOME": directory})
+            self.assertEqual(p.strip().decode(), spark.rank_unit.UNIT)
+            self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_shell_entry_points(self):
+        for name in ("prepare", "start", "stop"):
+            cmd = spark.HERE.parent / (name + ".sh")
+            help_text = subprocess.check_output([cmd, "--help"], cwd=spark.HERE, text=True)
+            self.assertIn(name, help_text)
+
+    def test_ssh_quoting_and_noninteractive_sudo(self):
+        with mock.patch("spark.sys.stdin.isatty", return_value=False), mock.patch("spark.subprocess.run") as run:
+            spark.admin(HOSTS[0], "program", "exact quote ' and\nnewline")
+            cmd = run.call_args.args[0]
+            self.assertEqual(shlex.split(cmd[-1]), ["/usr/bin/sudo", "-n", "--", "program",
+                                                    "exact quote ' and\nnewline"])
+            self.assertIn("ForwardAgent=no", cmd)
+
+    def test_settings(self):
+        self.assertEqual(spark.settings(spark.HERE / "local.example.toml"), (HOSTS, ""))
+        for cfg in ('leader="aa"\nfollower="aa"', 'leader="-O"\nfollower="ok"',
+                    'leader="aa"\nfollower="bb"\nunknown=1'):
+            with self.assertRaises(ValueError):
+                spark.settings(mock.Mock(read_text=lambda: cfg))
+
+    def test_systemd_absent_and_unreachable_are_different(self):
+        with mock.patch("node.subprocess.run", return_value=subprocess.CompletedProcess(
+                [], 4, "LoadState=not-found\n")):
+            self.assertIsNone(node.status())
+        with mock.patch("node.subprocess.run", return_value=subprocess.CompletedProcess([], 1, "")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                node.status()
+
+    def test_chat_must_match(self):
+        response = dict(model=client.MODEL, choices=[dict(message=dict(content="42"), finish_reason="stop")],
+                        usage=dict(prompt_tokens=10, completion_tokens=2))
+        with mock.patch("client.api", return_value=response):
+            self.assertTrue(client.ask("example", "42")["correct"])
+            with self.assertRaises(ValueError):
+                client.ask("example", "41")
+
+    def test_health_requires_explicit_idle(self):
+        for live, idle in (({}, False), (dict(connections=1, waiting=0), False),
+                           (dict(connections=0, waiting=0), True)):
+            responses = [dict(status="ok", live=live), dict(data=[dict(id=client.MODEL)])]
+            with mock.patch("client.api", side_effect=responses):
+                self.assertEqual(client.health(), dict(ready=True, idle=idle))
+
+
+class TwoSparks(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        stack.enter_context(mock.patch("spark.STATE", directory))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        self.events, self.units = [], [None, None]
+        self.nodes = [node_info(0), node_info(1)]
+        self.idle = True
+        stack.enter_context(mock.patch("spark.call", side_effect=self.call))
+        self.admin = stack.enter_context(mock.patch("spark.admin", side_effect=self.sudo))
+        stack.enter_context(mock.patch("spark.client", side_effect=self.client))
+        self.relay = stack.enter_context(mock.patch("spark.relay"))
+        self.key = stack.enter_context(mock.patch("spark.rank_key.create"))
+        self.copy = stack.enter_context(mock.patch("spark.pair_control.run_pair"))
+        stack.enter_context(mock.patch("spark.transfer.prepare", return_value=b"worker"))
+
+    def call(self, host, action, *args):
+        i = HOSTS.index(host)
+        self.events.append((host, action))
+        if action == "check":
+            if self.units[i]:
+                raise ValueError("already running")
+            return self.nodes[i]
+        if action == "build":
+            return dict(flags={}, releases={k: dict(sha256="a" * 64, bytes=100) for k in node.KINDS})
+        if action == "pack":
+            return [[dict(name=f"engram-l{layer}-r{rank}of2.bin", sha256="c" * 64)
+                     for layer in (1, 14)] for rank in (0, 1)]
+        if action == "prepare":
+            self.assertEqual(args[0]["host"], host)
+            self.assertTrue(args[1][0]["name"].endswith(f"-r{i}of2.bin"))
+            return dict(digest=str(i) * 64, assets=dict(files=8, sha256="b" * 64))
+        if action == "status":
+            return self.units[i]
+        self.assertIn(action, ("install", "verify"))
+
+    def sudo(self, host, binary, *args):
+        i = HOSTS.index(host)
+        if binary.endswith("systemd-run"):
+            self.assertEqual(args[-1], str(i) * 64)
+            self.units[i] = dict(digest=args[-1], Description=args[0].split("=", 1)[1], ActiveState="active",
+                                 LoadState="loaded", InvocationID=str(i + 1) * 32, MainPID=str(i + 10))
+            self.events.append((host, "start"))
+        else:
+            self.assertEqual(args, ("stop", spark.rank_unit.UNIT))
+            self.units[i] = None
+            self.events.append((host, "stop"))
+
+    def client(self, host, action):
+        self.assertEqual(host, HOSTS[0])
+        if action == "health":
+            return dict(ready=True, idle=self.idle)
+        return dict(correct=True)
+
+    def test_check_and_full_cycle(self):
+        spark.prepare(HOSTS, "", True)
+        self.assertEqual([a for _, a in self.events], ["check", "check"])
+        self.nodes[0]["key"] = self.nodes[1]["key"] = False
+        spark.prepare(HOSTS, "", False)
+        self.key.assert_called_once_with(*HOSTS)
+        self.nodes[0]["key"] = self.nodes[1]["key"] = True
+        self.assertEqual(self.copy.call_count, 3)
+        self.assertEqual(self.relay.call_count, 3)
+        spark.start(HOSTS, "")
+        spark.status(HOSTS, True)
+        spark.stop(HOSTS)
+        changes = [e for e in self.events if e[1] in ("start", "stop")]
+        self.assertEqual(changes, [(HOSTS[1], "start"), (HOSTS[0], "start"),
+                                   (HOSTS[0], "stop"), (HOSTS[1], "stop")])
+        self.assertFalse((spark.STATE / "active.json").exists())
+        self.assertTrue((spark.STATE / "pair.json").is_file())
+
+    def test_cable_and_partial_key_refuse_before_writes(self):
+        for name, value in (("ip", "192.0.2.6"), ("key", False), ("network", ["wrong", "hca", 3])):
+            self.nodes[1] = {**node_info(1), name: value}
+            with self.assertRaises(ValueError):
+                spark.prepare(HOSTS, "", False)
+        self.assertEqual(set(a for _, a in self.events), {"check"})
+
+    def test_busy_or_replaced_never_stops(self):
+        spark.prepare(HOSTS, "", False)
+        self.key.assert_not_called()
+        spark.start(HOSTS, "")
+        self.idle = False
+        with self.assertRaisesRegex(ValueError, "busy"):
+            spark.stop(HOSTS)
+        self.idle = True
+        self.units[1]["InvocationID"] = "c" * 32
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            spark.stop(HOSTS)
+        self.assertEqual(self.admin.call_count, 2)
+
+    def test_only_owned_follower_can_be_recovered(self):
+        spark.prepare(HOSTS, "", False)
+
+        def fail(host, *args):
+            if host == HOSTS[0]:
+                raise OSError
+            self.sudo(host, *args)
+
+        self.admin.side_effect = fail
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(OSError):
+            spark.start(HOSTS, "")
+        spark.stop(HOSTS)
+        self.assertEqual(self.units, [None, None])
+        self.assertEqual(self.events.count((HOSTS[1], "stop")), 1)
+
+    def test_restart_after_reboot_replaces_receipt(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        first = self.units[0]["Description"]
+        self.units[:] = [None, None]
+        spark.start(HOSTS, "")
+        self.assertNotEqual(self.units[0]["Description"], first)
+        with self.assertRaises(ValueError):
+            spark.stop(HOSTS[::-1])
