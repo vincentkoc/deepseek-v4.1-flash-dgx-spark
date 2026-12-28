@@ -1,6 +1,7 @@
 import hashlib
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -69,11 +70,26 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"owned")
 
     def test_model_receipt_and_acknowledgement(self):
-        with patch.object(distribute, "consensus", side_effect=[b"\x01\x01", b"\x02"]) as calls:
+        # Exercise both sides of the actual reserve boundary even on a tiny test volume.
+        minimum = len(self.data) + (8 << 30)
+        with patch.object(distribute.shutil, "disk_usage", return_value=SimpleNamespace(free=minimum + 1)), \
+                patch.object(distribute, "consensus", side_effect=[b"\x01\x01", b"\x02"]) as calls:
             result = distribute.distribute(Remote(self.data), self.root, "model", [self.file])
         self.assertEqual(calls.call_args_list[0].args[1], b"\x00\x01")
         self.assertEqual(result["batch"], hashlib.sha256(bytes.fromhex(self.digest)).hexdigest())
         self.assertEqual(result["copied"], len(self.data))
+
+    def test_insufficient_space_precedes_data_and_ack(self):
+        minimum = len(self.data) + (8 << 30)
+        pair = Remote(self.data)
+        with patch.object(distribute.shutil, "disk_usage", return_value=SimpleNamespace(free=minimum)), \
+                patch.object(distribute, "consensus", return_value=b"\x01\x01") as calls:
+            with self.assertRaisesRegex(ValueError, "insufficient disk"):
+                distribute.distribute(pair, self.root, "model", [self.file])
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(pair.stream, self.data)
+        self.assertFalse(self.partial.exists())
+        self.assertFalse(self.path.exists())
 
     def test_link_or_wrong_path(self):
         self.partial.symlink_to(self.folder)
