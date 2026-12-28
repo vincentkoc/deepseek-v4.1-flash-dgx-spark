@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 import sys
 
@@ -12,7 +13,7 @@ from bench import ARMS, ORDERS, SEEDS, require
 from score import answer_ok, compare, holdout, summary
 
 
-def prose(records):
+def prose(records, draft=True):
     expected = [(n, s) for n in range(1, 7) for s in ((1, 2) if n % 2 else (2, 1))]
     require([(r["rep"], r["streams"]) for r in records] == expected, "prose order")
     hashes = set()
@@ -31,11 +32,13 @@ def prose(records):
             require(0 < span <= row["wall_ms"], "text span")
             for c in group:
                 require(c["cached_tokens"] == c["reasoning_tokens"] == 0 and
-                        c["completion_tokens"] == 256 and c["draft_mode"] == 1 and c["drafted"] > 0
+                        c["completion_tokens"] == 256 and c["draft_mode"] == int(draft)
+                        and (c["drafted"] > 0) == draft
                         and 0 <= c["accepted"] <= c["drafted"], "wrong prose counters")
                 require(0 < c["first_text_ms"] < c["last_text_ms"] <= c["elapsed_ms"] <= row["wall_ms"] + 1e-4
                         and math.isclose(c["decode_tps"] * c["decode_ms"], 255000, rel_tol=0.001),
                         "wrong client timing")
+                require(re.fullmatch(r"[0-9a-f]{64}", c["output_sha256"]), "invalid output digest")
                 require(c["output_sha256"] not in hashes, "duplicate prose output")
                 hashes.add(c["output_sha256"])
             clients.extend(group)
@@ -46,6 +49,33 @@ def prose(records):
         report[n] = {"runs": len(rows), "text_tps": summary(speeds), "aggregate_tps": summary(totals),
                      "first_text_ms": summary([c["first_text_ms"] for c in clients]),
                      "accepted": sum(c["accepted"] for c in clients), "drafted": sum(c["drafted"] for c in clients)}
+    return report
+
+
+def draft_pairs(records):
+    expected = [(n, s, d) for n in range(1, 7) for s in ((1, 2) if n % 2 else (2, 1))
+                for d in ((True, False) if (n + s) % 2 else (False, True))]
+    require([(r["rep"], r["streams"], r["draft"]) for r in records] == expected, "pair order")
+    require(all(type(r["draft"]) is bool for r in records), "draft flag")
+    measurements = {}
+    clients = {}
+    for mode in (False, True):
+        subset = [r for r in records if r["draft"] is mode]
+        measurements[mode] = prose(subset, draft=mode)
+        clients[mode] = {(r["rep"], r["streams"], i): client for r in subset
+                         for i, client in enumerate(r["clients"])}
+    report = {}
+    for n in (1, 2):
+        off, on = (measurements[mode][n] for mode in (False, True))
+        matches = 0
+        for k in clients[False]:
+            if k[1] == n:
+                first, second = (clients[mode][k] for mode in (False, True))
+                require(first["prompt_tokens"] == second["prompt_tokens"], "prompt count")
+                matches += int(first["output_sha256"] == second["output_sha256"])
+        a, b = off["aggregate_tps"], on["aggregate_tps"]
+        faster = "on" if b["min"] > a["max"] else "off" if a["min"] > b["max"] else None
+        report[n] = {"off": off, "on": on, "matches": matches, "pairs": n * 6, "faster": faster}
     return report
 
 
@@ -66,6 +96,7 @@ def replay(data):
     candidate = edits["faster_than_mia"]
     require(bool(data["holdout"]) == bool(candidate), "missing or unexpected confirmation")
     return {"prose": prose(data["prose"]), "edits": edits, "retrieval": retrieval,
+            "draft_pairs": draft_pairs(data["draft_pairs"]),
             "holdout": holdout(data["holdout"], candidate) if candidate else None}
 
 

@@ -44,6 +44,29 @@ more total output at the cost of higher first-text latency per client.
 Use one slot at a time for latency-sensitive chat and allow overlap for
 independent background requests.
 
+### Drafting on the same prose prompts
+
+We then [isolated the draft switch](BENCHMARK.md#isolate-drafting-on-new-prose)
+on the same live deployment. We submitted each input twice with only
+the draft flag changed. We alternated which version ran first,
+excluded a warmup for each configuration and measured six groups per
+setting. The 36 measured responses each generated 256 uncached,
+non-reasoning tokens. All met the text and timing checks.
+
+| Clients | Draft | End-to-end tokens/s | Text tokens/s | First text ms | Errors / requests |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | off | 41.35 (41.18–41.64) | 42.63 (42.46–42.93) | 209 (207–211) | 0 / 6 |
+| 1 | on | 53.16 (51.80–55.40) | 55.41 (53.99–57.83) | 213 (212–246) | 0 / 6 |
+| 2 | off | 69.05 (65.93–70.00) | 73.03 (69.56–74.11) | 433 (429–434) | 0 / 12 |
+| 2 | on | 80.75 (77.76–85.53) | 86.43 (83.02–91.92) | 438 (436–441) | 0 / 12 |
+
+The table uses medians and full ranges. Exact output hashes matched for
+0/6 single-client and 12/12 two-client pairs.
+With one client, drafting increased median end-to-end throughput by 28.5%.
+With two clients, drafting increased median end-to-end throughput by 16.9%.
+The different outputs limit this comparison to throughput. Equal
+quality would need a separate evaluation.
+
 ## Exact file edits
 
 Keep drafting on. Median request time fell from **5.520 s to 1.620 s**

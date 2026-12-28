@@ -21,6 +21,37 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(record["attempts"], 6)
             self.assertEqual(record["errors"], 0)
 
+    def test_paired_drafting(self):
+        pairs = replay(self.rows)["draft_pairs"]
+        for n, expected in ((1, 0), (2, 12)):
+            self.assertEqual(pairs[n]["pairs"], n * 6)
+            self.assertEqual(pairs[n]["matches"], expected)
+            self.assertEqual(pairs[n]["off"]["drafted"], 0)
+            self.assertGreater(pairs[n]["on"]["drafted"], 0)
+        self.assertEqual(pairs[1]["faster"], "on")
+        self.assertEqual(pairs[2]["faster"], "on")
+
+    def test_pairs_require_matching_input_size(self):
+        self.rows["draft_pairs"][0]["clients"][0]["prompt_tokens"] += 1
+        with self.assertRaisesRegex(ValueError, "prompt count"):
+            replay(self.rows)
+
+    def test_reject_bad_pair_evidence(self):
+        first = self.rows["draft_pairs"][0]
+        client = first["clients"][0]
+        for row, field, bad, reason in (
+            (first, "draft", int(first["draft"]), "draft flag"),
+            (client, "output_sha256", "unknown", "output digest"),
+            (client, "draft_mode", 1 - client["draft_mode"], "prose counters"),
+            (first, "rep", 0, "pair order"),
+        ):
+            with self.subTest(field=field):
+                old = row[field]
+                row[field] = bad
+                with self.assertRaisesRegex(ValueError, reason):
+                    replay(self.rows)
+                row[field] = old
+
     def test_cannot_promote_unobserved_work(self):
         self.rows["edits"][0]["metrics"]["prefill_ms"] += 0.1
         result = replay(self.rows)

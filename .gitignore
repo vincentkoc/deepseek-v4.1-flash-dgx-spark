@@ -14,7 +14,8 @@ rank-secret
 *.json
 !runtime.lock.json
 !weights.lock.json
-!measurements/*.json
+# Opt in each reviewed synthetic measurement file explicitly.
+!measurements/one-link.json
 *.yaml
 *.yml
 *.html

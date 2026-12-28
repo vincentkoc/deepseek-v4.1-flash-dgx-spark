@@ -25,6 +25,11 @@ the first token per stream. End-to-end includes prefill and HTTP time.
 | One prose stream | **55.46** | 53.20 | 215 ms |
 | Two simultaneous streams, total | **85.52** | 80.48 | 443 ms per client |
 
+[Matched prose tests](RESULTS.md#drafting-on-the-same-prose-prompts)
+showed **28.5%** more end-to-end throughput with drafting at one client
+and **16.9%** more at two. Some responses differed, so treat the gain as
+a throughput result.
+
 All four retrieval tests passed up to **122,923 uncached input tokens**.
 The 32,808-token run processed 2,702 input tokens/s. For small file edits
 that mostly copy existing text, drafting cut median latency from 5.52 s
@@ -57,8 +62,8 @@ and require a fresh start after reboot.
 
 The controller uses Python 3.11+, Bash 4.3+, Git, jq and OpenSSH. On both
 Sparks, use a short Linux hostname that matches its SSH alias. Keep the
-same recipe revision on the controller and both ranks during setup. No password, private key or
-machine-specific settings file belongs in the checkout.
+same recipe revision on the controller and both ranks during setup. Keep
+passwords, keys and machine-specific settings outside the checkout.
 
 ## Stage the weights
 
