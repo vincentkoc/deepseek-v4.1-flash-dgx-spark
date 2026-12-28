@@ -39,6 +39,7 @@ def files(base):
     for name in ("webp.tar.gz", "jpeg.tar.gz", "zig.tar.xz"):
         yield base / name, name
     yield HERE / "build.sh", "build.sh"
+    yield HERE / "planner.patch", "planner.patch"
     yield LOCK, "runtime.lock.json"
 
 
@@ -94,6 +95,8 @@ def pack(base, output, nccl=False):
                     line = f"{digest}  {name}\n".encode()
                     if name in spec["downloads"]:
                         require(spec["downloads"][name]["sha256"] == digest, "download mismatch")
+                    elif name == "planner.patch":
+                        require(not nccl and spec["planner_patch_sha256"] == digest, "planner patch mismatch")
                     elif (name not in ("runtime.lock.json", "build.sh", "nccl_ports.py")
                           and not name.startswith("xgobjects/")):
                         source.update(line)

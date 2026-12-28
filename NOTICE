@@ -12,6 +12,10 @@ notices/tensorfold-legacy-MIT.txt. NCCL copyright and licensing terms are
 in notices/nccl-license.txt. The socket allocation change targets NVIDIA
 NCCL 2.32.7 and is local to this recipe.
 
+scripts/planner.patch changes TensorFold's aot_needs.zig and aot_sweep.zig
+after applying MiaAI-Lab's patches. The CPU planner reuses equivalent calls
+within one program. The upstream license and notices are retained.
+
 The optional arc_widths.py generator targets the fixed-width planner
 in ArcFlash-DSV41-1214-4M-2x-Spark by Robert Wojciechowski (@wojo),
 derived from MiaAI-Lab’s two-Spark recipe. It changes the expert count

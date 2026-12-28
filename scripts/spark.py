@@ -30,7 +30,7 @@ from transport import ssh_command
 STATE = HERE.parent / ".spark"
 FILES = """node.py bundle.py engine_config.py sources.py offline.py stage.py release.py
 collective.py check_rank.py pack_tables.py rank_unit.py rank_runtime.py runtime.lock.json
-weights.lock.json nccl_ports.py build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
+weights.lock.json nccl_ports.py planner.patch build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
 
 # Send only named recipe sources over stdin. The remote never receives local
 # settings, controller state, the checkout or a login key.

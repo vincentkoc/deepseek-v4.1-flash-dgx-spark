@@ -58,7 +58,19 @@ stage engine
 build dsv41-serve -Dnvcc="$nvcc" -Ddsv41-nvcc="$nvcc" \
     -Dtp-fatbin="$out/share/tp_mailbox.fatbin" -Dsm=121 --prefix "$out"
 stage assets
+# Build the server from the pinned tree. Only the CPU planner reuses layer calls.
+sha256sum "$out/bin/tensorfold-dsv41" "$out/bin/tf-dsv41" > /work/server.sums
+sha256sum -c --quiet - <<'BEFORE'
+f81afff4b61388967282800711467164a092aed3dad9c34fa58bfd651a4ced52  zig/src/families/deepseek_v41/aot_needs.zig
+4c4ca24d83a7fdfae8f8c2bfa5995a364546093438491d48c171649b92b2c8d6  zig/src/families/deepseek_v41/aot_sweep.zig
+BEFORE
+git apply --whitespace=error-all /work/planner.patch
+sha256sum -c --quiet - <<'AFTER'
+185e6f8ff369f52b29712b7471341fd6fc193e8f32e297a0cd78ecb72c31edbc  zig/src/families/deepseek_v41/aot_needs.zig
+628b791aab4b7de05e45d93b808a14912e415b464d7f34bf35a6aba51a209141  zig/src/families/deepseek_v41/aot_sweep.zig
+AFTER
 build dsv41-assets dsv41-engram-pack --prefix "$out"
+sha256sum -c --quiet /work/server.sums
 for tool in tensorfold-dsv41 tf-dsv41 tf-dsv41-token-map tf-dsv41-assets tf-dsv41-engram-pack; do
     test -x "$out/bin/$tool"
 done
