@@ -37,7 +37,9 @@ A new profile has its own cache. The first launch can take several minutes.
 If one caller needs both answers now, send the document once. Our
 [32K test](results.md#two-questions-about-one-document) took **11.50 s**
 to get both answers, down from 22.69 s with two parallel requests.
-Keep separate requests for different callers, permissions or deadlines.
+We also saved [59–67% on three two-step lookups](results.md#three-questions-that-each-need-two-lookups)
+compared with three sequential requests. Keep separate requests for
+different callers, permissions or deadlines.
 
 Run this smaller example from the repository root with the leader's
 [port forwarded](setup.md#remote-clients). It checks both codes in order

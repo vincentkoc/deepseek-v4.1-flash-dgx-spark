@@ -145,6 +145,48 @@ one trailing newline. Require zero cached and reasoning tokens.
 
 </details>
 
+### Three questions that each need two lookups
+
+For [Spark Model Bench’s tables](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/needles.py),
+each question requires finding a code in one table and looking up its
+value in another. We asked the same three questions in two ways with
+4K prefill, full routing and low reasoning effort.
+
+| Input tokens per single question | Three sequential requests, s | One request for all three, s | Time saved |
+| ---: | ---: | ---: | ---: |
+| 9,595 | 18.70 (18.54–18.85) | 6.15 (5.80–6.51) | 67.1% |
+| 19,115 | 23.78 (23.46–24.11) | 9.45 (8.88–10.01) | 60.3% |
+| 38,155 | 43.98 (43.43–44.54) | 17.86 (17.17–18.55) | 59.4% |
+| 72,325 | 79.42 (79.16–79.69) | 30.28 (29.73–30.82) | 61.9% |
+
+Median (min–max) across two table pairs per size. We alternated which
+form ran first. All **48 answers** matched in order across 32 uncached
+requests. At the largest size we sent 72,341 tokens once instead of
+216,975 in total. We summed non-streaming request times on the leader,
+excluding token counting and idle checks.
+
+<details>
+<summary>Reproduce the lookup comparison</summary>
+
+Generate two table pairs per depth with the
+[Protocol 5 settings](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json).
+Use seed `20261202`, temperature 0, top-p 1 and a 2,048-token output
+limit. Use each original prompt once in the split arm. In the combined
+arm, keep the tables and replace the question with the text below.
+Substitute the three keys in their original order.
+
+```text
+Find the codes for keys {first}, {second}, {third} in Table A, then find each code's value in Table B. Reply with the three 8-digit values in that order, separated by one space.
+```
+
+The standalone check passed all 18 questions at the first three depths.
+We ran the last six as a separate local check. The nominal 131,072
+plus the output allowance exceeds a slot. The actual prompt took
+72,325 tokens and all six answers matched. The paired experiment above
+uses the same tables and is outside the official score.
+
+</details>
+
 ### When the tasks differ
 
 We also paired a 223-token edit with an independent 8K lookup.
