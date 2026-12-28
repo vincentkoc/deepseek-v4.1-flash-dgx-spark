@@ -145,13 +145,16 @@ quality tests. We used the original expert set in every run.
 
 ## Other engines on two Sparks
 
-For a first comparison, keep Mia’s weights and full routing. Try
-[ArcFlash Quality](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
-with snapshots off. Match the current pool, slots and prefill batch
-before testing a larger workspace. For original
-weights, follow [ds41-fast TP=2](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) and log cold expert
-reads alongside time to first text. Check the [projection formats](checkpoints.md#check-the-engram-projections)
-before switching packs.
+Start with Mia’s weights and full routing in [ArcFlash Quality](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/scripts/config.sh).
+Match the slots, context and prefill batch. Leave sessions off and
+use a fresh prompt for every timing. Change one profile at a time.
+
+| Trial | Check before timing |
+| --- | --- |
+| Quality 4K → 8K | Same Mia weights. Verify the workspace size on both ranks. |
+| [Plus-Ten + Turbo](checkpoints.md#prepare-a-plus-ten-copy-for-arcflash) | Check both Engram projections. This trial changes the weights and sets the decode expert threshold to 0.85. |
+| [REAP](checkpoints.md#what-the-files-contain) | Use the 256-expert model and a matching engine and kernel build. The draft still uses 128. |
+| [ds41-fast](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) | Pack the original checkpoint for two ranks. Check local disk reads separately for experts and Engram. |
 
 <details>
 <summary>Match our request limits in ArcFlash</summary>
@@ -169,8 +172,50 @@ PF_4K=1 PF_8K=0
 For the second run, change the last line to `PF_4K=0 PF_8K=1`.
 We checked the generated settings offline. The two configurations request
 4,096 and 8,064 rows. The 8K preset also enables Engram workspace reuse.
-Compare them as profiles. Verify both ranks allocate the requested rows,
-stay above the memory floor and return the expected answers before timing.
+The leader’s `serve knobs` line shows the requested size. Send an
+uncached prompt longer than 8,064 tokens and check both rank logs for
+`prefill 4K` or `prefill 8K` followed by the workspace allocation.
+Discard the run if either rank falls back to smaller segments.
+
+If testing bulk RoCE, look for `tp roce bulk: active` on the leader.
+ArcFlash’s [bulk probe](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0011-fabric-tp-wire-opt-in-dual-HCA-BulkChannel-for-large.patch#L817-L841)
+can leave large gathers on NCCL even when the main RoCE link is up.
+This message confirms the probe. Use traffic counters to measure bytes.
+
+</details>
+
+<details>
+<summary>Check a native ds41-fast pack and measure cold reads</summary>
+
+Use [the TP2 packer](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md#pack-the-model) in a separate
+checkout. Point `MODEL` at the [original 1214 checkpoint](checkpoints.md#what-the-files-contain)
+with all 48 shards. The dry run reads headers without writing a pack.
+
+```sh
+python3 pack/pack_model_1214.py --model-dir "$MODEL" --world-size 2 \
+  --all-ranks --dry-run
+```
+
+Check that the JSON sets `split_experts_bin` to `true` and that
+`experts_bin_est` covers 15,360 experts across 40 layers. If the
+estimate is missing, check for missing weight shards. Verify raw Engram
+shards 47 and 48 separately. The dry run skips those tables.
+
+Follow the packer guide to build both ranks. Keep the compact expert
+files, run the auxiliary exporter with `--split-engram --cert-int8`,
+then create the tokenizer hash table. Each rank needs its five data
+files and the five shared files listed in the guide. TensorFold’s
+packed tables have a different row layout.
+
+For uncached prompts, set `DS41_PREFIX_PARK=0`, `DS41_PREFIX_INFLIGHT_SHARE=0`
+and `DS41_NVME_KV=0` on both ranks. Enable
+[`DS41_TP2_PROFILE_NVME=1`](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tuning.md) for diagnostics.
+Check both logs for `NVMe offload ready`, `o_direct=1` and both
+Engram layers with `uring=1`. The [drive counters](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp)
+report cumulative `cold_exp`, `cold_mib` and `nvme_wait_ms`. Separate the
+prefill and decode totals. The proxy’s `reqs` counts internal work.
+For decode bytes per token, divide the change in bytes by the tokens
+generated over that same interval.
 
 </details>
 
@@ -250,12 +295,14 @@ PY
 
 Nine of ten low-effort runs report two RDMA rails. Ocean’s 12 leaves
 the rail count unspecified. Our pair uses one at MTU 1500.
-The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) maps two RDMA devices to
-one physical port. Check which devices carry traffic on both ends before
-buying another cable. Compare payload rate and end-to-end latency
-separately. Changing the network can interrupt serving.
+The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) maps two RDMA devices to
+one physical port. With a single `--verbs` entry, ds41-fast
+[uses that device twice](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/04_net_helpers.cuh#L45-L74).
+Check the two device names in each rank’s mesh log. Two copies of
+one name mean one HCA. Check port traffic on both ends before
+buying another cable. Changing the network can interrupt serving.
 
-[The switchless ring](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/switchless-ring.md) relays traffic
+[The switchless ring](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/switchless-ring.md) relays traffic
 between opposite ranks on four machines. Keep two ranks directly connected.
 [artik777’s experiments](https://github.com/artik777/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/blob/083215f4fc862b3e8a467eabd38003b208002436/docs/EXPERIMENTS.md) show why buffer
 sizing needs a local sweep. On that ring, 16 MiB buffers made cold 128K
