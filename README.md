@@ -28,8 +28,9 @@ follower**. The leader downloads the weights, builds the engine and sends
 the model over the cable. Both GPUs need to be idle with at least 110 GiB
 of available memory each. The first load took about 9½ minutes on our pair.
 
-Start launches the follower first, checks RoCE and Engram on both ranks,
-then asks the model for 17 + 25. Wait for `Ready`.
+Start launches the follower first and checks RoCE on both ranks. It asks
+for 17 + 25 to open the local Engram tables, then checks both ranks for
+those reads. Wait for `Ready`.
 
 ## Send a request
 

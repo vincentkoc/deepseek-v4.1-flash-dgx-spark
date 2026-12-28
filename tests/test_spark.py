@@ -67,6 +67,16 @@ class Transport(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 node.status()
 
+    def test_runtime_checks_follow_first_forward(self):
+        def journal(*events):
+            return "\n".join("tf1214 " + json.dumps({"event": tag}) for tag in events)
+
+        boot = ("native-ib", "native-adapter", "tp-roce", "roce-gid", "buffers", "engram-sharded")
+        self.assertEqual(node.runtime_checks(journal(*boot)), dict(roce=True, engram=False))
+        self.assertEqual(node.runtime_checks(journal("engram-uring")), dict(roce=False, engram=True))
+        for read in ("engram-read", "engram-uring"):
+            self.assertEqual(node.runtime_checks(journal(*boot, read)), dict(roce=True, engram=True))
+
     def test_chat_must_match(self):
         response = dict(model=client.MODEL, choices=[dict(message=dict(content="42"), finish_reason="stop")],
                         usage=dict(prompt_tokens=10, completion_tokens=2))
@@ -128,6 +138,9 @@ class TwoSparks(unittest.TestCase):
         self.events, self.units = [], [None, None]
         self.nodes = [node_info(0), node_info(1)]
         self.idle = True
+        self.roce = [True, True]
+        self.engram = [False, False]
+        self.after_inference = [True, True]
         stack.enter_context(mock.patch("spark.call", side_effect=self.call))
         self.admin = stack.enter_context(mock.patch("spark.admin", side_effect=self.sudo))
         stack.enter_context(mock.patch("spark.client", side_effect=self.client))
@@ -153,6 +166,8 @@ class TwoSparks(unittest.TestCase):
             self.assertTrue(args[1][0]["name"].endswith(f"-r{i}of2.bin"))
             return dict(digest=str(i) * 64, assets=dict(files=8, sha256="b" * 64))
         if action == "status":
+            if args == (True,) and self.units[i]:
+                return dict(self.units[i], roce=self.roce[i], engram=self.engram[i])
             return self.units[i]
         self.assertIn(action, ("install", "verify"))
 
@@ -172,7 +187,43 @@ class TwoSparks(unittest.TestCase):
         self.assertEqual(host, HOSTS[0])
         if action == "health":
             return dict(ready=True, idle=self.idle)
+        self.events.append((host, action))
+        if action == "smoke":
+            self.engram = list(self.after_inference)
         return dict(correct=True)
+
+    def test_open_tables_on_first_inference(self):
+        spark.prepare(HOSTS, "", False)
+        self.events.clear()
+        spark.start(HOSTS, "")
+        self.assertEqual(self.events[-5:], [(HOSTS[0], "status"), (HOSTS[1], "status"), (HOSTS[0], "smoke"),
+                                           (HOSTS[0], "status"), (HOSTS[1], "status")])
+        self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
+
+    def test_transport_or_busy_blocks_warmup(self):
+        spark.prepare(HOSTS, "", False)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.roce[1] = False
+            with self.assertRaisesRegex(ValueError, "RoCE"):
+                spark.start(HOSTS, "")
+            self.assertNotIn((HOSTS[0], "smoke"), self.events)
+            spark.stop(HOSTS)
+            self.roce[1] = True
+            self.idle = False
+            with self.assertRaisesRegex(ValueError, "idle"):
+                spark.start(HOSTS, "")
+        self.assertNotIn((HOSTS[0], "smoke"), self.events)
+
+    def test_engram_required_on_both_ranks_after_warmup(self):
+        spark.prepare(HOSTS, "", False)
+        for rank in (0, 1):
+            self.after_inference = [i != rank for i in (0, 1)]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "Engram"):
+                spark.start(HOSTS, "")
+            with self.assertRaisesRegex(ValueError, "verified pair"):
+                spark.status(HOSTS, True)
+            self.assertNotIn((HOSTS[0], "bench"), self.events)
+            spark.stop(HOSTS)
 
     def test_check_and_full_cycle(self):
         spark.prepare(HOSTS, "", True)

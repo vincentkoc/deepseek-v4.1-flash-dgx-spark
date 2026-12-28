@@ -96,7 +96,12 @@ test -n "$invocation" && journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$i
 ```
 
 Both ranks must report native IB, the selected adapter and RoCE GID,
-tensor parallelism and local Engram reads. The supervisor stops its own
+tensor parallelism and local Engram reads. A healthy HTTP endpoint can
+appear before the first local read. [TensorFold opens the tables on first use](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/forward_engram.zig#L75-L86).
+If a read is missing after the startup request, check the tables on the
+affected rank before running a benchmark.
+
+The supervisor stops its own
 engine below 1 GiB of available memory or after four seconds below 2 GiB.
 Check both hosts before restarting after a memory stop.
 
