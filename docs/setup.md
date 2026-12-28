@@ -81,6 +81,7 @@ Close the forward with Ctrl-C when finished.
 | --- | --- |
 | Busy GPU or low memory | Wait for the other workload to exit, then run `./prepare.sh --check` again. |
 | No matching link | Check both IPv4 prefixes, cable state, interface selection and RoCE v2 GID. |
+| Missing kernel coverage | Check that the compiled kernels and both rank manifests came from the same build and settings. Preparation stops if either rank is missing a required variant. |
 | Slow first start | Watch the journal below. Subsequent starts can reuse prepared images. |
 | SSH interrupted | Run `./start.sh status` from the original checkout. An owned follower can be stopped with `./stop.sh` if the leader never started. |
 | Unexpected service or missing receipt | Inspect the unit and recover the original controller state before changing anything. |
@@ -101,8 +102,8 @@ appear before the first local read. [TensorFold opens the tables on first use](h
 If a read is missing after the startup request, check the tables on the
 affected rank before running a benchmark.
 
-The supervisor stops its own
-engine below 1 GiB of available memory or after four seconds below 2 GiB.
+The supervisor stops its own engine below 1 GiB of available memory or
+after four seconds below 2 GiB.
 Check both hosts before restarting after a memory stop.
 
 ## Test a change

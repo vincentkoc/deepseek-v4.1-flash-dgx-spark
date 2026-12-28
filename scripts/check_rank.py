@@ -69,6 +69,42 @@ def tables(folder, rank):
     return summary
 
 
+def constant(value):
+    # The planner writes exact fp64 bits. Triton matches the converted fp32 bits.
+    if isinstance(value, int):
+        return ("int", int(value))
+    require(isinstance(value, dict) and set(value) == {"fp64_bits"}, "invalid constexpr")
+    number, = struct.unpack("<d", struct.pack("<Q", int(value["fp64_bits"], 16)))
+    return ("f32", struct.unpack("<I", struct.pack("<f", number))[0])
+
+
+def variant(item, compiled):
+    if compiled:
+        constants = {}
+        for name, v in item["consts"].items():
+            require(set(v) in ({"int"}, {"f32"}), "invalid compiled constant")
+            constants[name], = v.items()
+        params = [(p["name"], p["type"], p["div16"]) for p in item["params"]]
+    else:
+        constants = {name: constant(v) for name, v in item["consts"].items() if v is not None}
+        # The pinned planner omits div16 for floating-point scalar parameters.
+        params = [(name, p["type"], False if p == {"type": "fp32"} else p["div16"])
+                  for name, p in item["runtime"].items()]
+    require(all(type(div) is bool for _, _, div in params), "runtime alignment")
+    return item["fn"], tuple(sorted(constants.items())), tuple(params)
+
+
+def coverage(needs, kernels):
+    require(len(needs) == 2 and all(needs) and kernels, "missing kernel manifests")
+    compiled = set()
+    for k in kernels:
+        require(k["global_scratch"] == k["profile_scratch"] == 0, "unsupported scratch")
+        compiled.add(variant(k, True))
+    for i, rank in enumerate(needs):
+        require(all(variant(k, False) in compiled for k in rank), f"rank {i} kernel coverage")
+    return len(compiled)
+
+
 def assets(folder, context, lock_bytes):
     require(hashlib.sha256(lock_bytes).hexdigest() == LOCK, "unexpected weights lock")
     pins = {item["name"]: item["sha256"] for item in json.loads(lock_bytes)["model"]["files"]}
@@ -88,12 +124,14 @@ def assets(folder, context, lock_bytes):
     rope_sha = digest(folder / "rope.bin", struct.pack("<8sII", b"DSV41RP1", rows, 64),
                       16 + 2 * rows * 64 * 4)
     files = {name: token_sha, "rope.bin": rope_sha}
-    kernels = None
+    kernels, needs = None, []
     for rel in ("sigs.json", "needs-r0.json", "needs-r1.json", "aot/aot.json"):
         content = read(folder / rel, 256 << 20)
         data = json.loads(content)
         require(bool(data), f"empty {rel}")
         files[rel] = hashlib.sha256(content).hexdigest()
+        if rel.startswith("needs-"):
+            needs.append(data["kernels"])
         if rel == "aot/aot.json":
             kernels = data["kernels"]
     require(isinstance(kernels, list) and kernels, "no kernels")
@@ -103,6 +141,9 @@ def assets(folder, context, lock_bytes):
         rel = f"aot/cubins/{key}.cubin"
         if rel not in files:
             files[rel] = digest(folder / rel, b"\x7fELF")
+    coverage(needs, kernels)
+    expected = {folder / p for p in files if p.endswith(".cubin")}
+    require(set((folder / "aot/cubins").iterdir()) == expected, "unexpected cubin")
     encoded = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
     return {"context": context, "files": len(files), "sha256": hashlib.sha256(encoded).hexdigest()}
 

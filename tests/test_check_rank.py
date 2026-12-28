@@ -32,12 +32,34 @@ class RankTest(unittest.TestCase):
         rows = self.context + 2048
         (self.assets / "rope.bin").write_bytes(
             struct.pack("<8sII", b"DSV41RP1", rows, 64) + bytes(2 * rows * 64 * 4))
+        self.needed = {"fn": "apply", "consts": {"N": 16, "gain": {"fp64_bits": "0x3ff0000000000000"},
+                                                 "unused": None, "enabled": True},
+                       "runtime": {"x": {"type": "*fp32", "div16": True},
+                                   "y": {"type": "fp32"}}}
         for name in ["sigs.json", "needs-r0.json", "needs-r1.json"]:
-            (self.assets / name).write_text('{"kernels":[{}]}')
+            (self.assets / name).write_text(json.dumps({"kernels": [self.needed]}))
         aot = self.assets / "aot"
         (aot / "cubins").mkdir(parents=True)
-        (aot / "aot.json").write_text('{"kernels":[{"hash":"TRITON1234"}]}')
+        self.kernel = {"fn": "apply", "hash": "TRITON1234", "global_scratch": 0, "profile_scratch": 0,
+                       "consts": {"N": {"int": 16}, "gain": {"f32": 1065353216}, "enabled": {"int": 1}},
+                       "params": [{"name": k, "div16": False, **v} for k, v in self.needed["runtime"].items()]}
+        (aot / "aot.json").write_text(json.dumps({"kernels": [self.kernel]}))
         (aot / "cubins/TRITON1234.cubin").write_bytes(b"\x7fELFtest")
+
+    def test_both_manifests_match_each_specialization(self):
+        self.write_assets()
+        needs, kernel = self.needed, self.kernel
+        self.assertEqual(c.coverage([[needs], [needs]], [kernel]), 1)
+        for bad in (dict(needs, fn="other"), dict(needs, consts=dict(needs["consts"], N=32)),
+                    dict(needs, runtime=dict(reversed(needs["runtime"].items()))),
+                    dict(needs, runtime=dict(needs["runtime"], x={"type": "*fp32", "div16": False}))):
+            with self.assertRaisesRegex(ValueError, "rank 1 kernel coverage"):
+                c.coverage([[needs], [bad]], [kernel])
+        with self.assertRaisesRegex(ValueError, "scratch"):
+            c.coverage([[needs], [needs]], [dict(kernel, global_scratch=4)])
+        (self.assets / "aot/cubins/EXTRA.cubin").write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "unexpected cubin"):
+            c.assets(self.assets, self.context, self.lock)
 
     def write_tables(self, rank):
         folder = self.root / str(rank)
