@@ -108,6 +108,12 @@ Check both hosts before restarting after a memory stop.
 
 ## Test a change
 
-Run `(cd scripts && python3 -B -m unittest discover -s ../tests)` from
-the repository root. Use Linux arm64 to include the filesystem tests.
-The suite uses synthetic inputs and needs no GPU or SSH access.
+Run the suite from the repository root. The tests call controller functions
+directly, so use the same private file permissions as the CLI:
+
+```sh
+(umask 077; cd scripts && python3 -B -m unittest discover -s ../tests)
+```
+
+Use Linux arm64 to include the filesystem tests. The suite uses synthetic
+inputs and needs no GPU or SSH access.
