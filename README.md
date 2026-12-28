@@ -28,6 +28,8 @@ at launch. Free the GPUs before starting.
    both ranks' kernels, pack Engram and verify the four tables.
 4. [Start the two services and try a completion](SERVICE.md). Only the
    leader serves requests. Use an SSH forward for remote clients.
+5. [Validate tools, long input and decode throughput](BENCHMARK.md).
+   Compare the same synthetic edits with and without drafting.
 
 The controller uses Python 3.11+, Bash 4.3+, Git and OpenSSH. Keep a copy
 of the same recipe revision on each host. No password, private key or

@@ -1,0 +1,131 @@
+# Measure one warm pair
+
+Use a quiet, [verified serving pair](SERVICE.md). Run the commands from this
+directory on the controller. Keep the SQLite database, frozen spec, report
+and raw receipts in a private controller directory. They contain local paths
+and routing metadata.
+
+## Check the service
+
+Set `leader` to the OpenSSH alias matching the short hostname of rank
+zero. Confirm the expected rank digests, activation IDs, cache state, GPU
+clocks, temperatures, free memory and RoCE counters on both hosts. Stop on
+unexpected listeners, another workload, a rank restart or memory pressure.
+
+```sh
+python3 -I -B exercise.py "$leader" ready tool messages reasoning
+python3 -I -B exercise.py "$leader" 8192 32768 overlap
+python3 -I -B exercise.py "$leader" 65536 122880
+```
+
+The Messages test compares counted input tokens with actual usage including
+cached input. The reasoning test checks the final answer and token counts.
+The checks return metrics without user prompts. Run longer checks with
+sufficient headroom. The retrieval cases
+measure the served tokenizer's actual input length, check a synthetic seal
+near the middle of the prompt, and reject cached inputs. Record reported
+prefill time and time to first text separately. A single correct retrieval
+establishes that case only. The two-client check requires two distinct,
+correct outputs with overlapping text streams. It reports the total output
+tokens divided by the entire wall interval, including both prefills.
+
+## Measure new prose separately
+
+Use the [pinned Mia benchmark](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/tools/bench.py)
+as the prompt source. The controller checks its digest, reads a single
+literal and sends the prompt to the leader. It never imports the script.
+
+```sh
+python3 -I -B exercise.py "$leader" prose --mia-bench "$mia/tools/bench.py"
+```
+
+This is a local adaptation of Mia's decode and multi tests. The warmup
+is repetition zero. Use all six subsequent runs at each concurrency,
+alternating the order of one and two clients. Keep seed 1234, temperature
+zero, 256 completion tokens, no thinking, no prediction, distinct variation
+tags and a cold prompt cache. Each stream must reach its limit and report
+actual drafts, varied text on topic and no cached tokens. That is a throughput
+sanity check. It does not establish factual accuracy.
+
+Compare `text_tps` with the upstream first-to-last text window, excluding
+one token per stream. `aggregate_tps` includes both HTTP and prefill time.
+Keep the engine's individual decode rates separate. Require actual text
+overlap for two clients and report any failures before interpreting results.
+
+## Freeze and run the edit test
+
+Use Python 3.12 and the locked environment for
+[autoresearch-swarm](https://github.com/vincentkoc/autoresearch-swarm/tree/f355bd1954695ddf70b4c0f1cc890367aa68675f).
+The client agent stays warm over a single SSH connection. It
+measures the leader's loopback HTTP interface. SSH setup and internet latency
+are outside the clock. The service stays loaded throughout.
+
+1. Inspect one unscored warmup per request type using seed 5. Require exact
+   edits and verified execution in all three. If a warmup fails, diagnose it
+   and make a new revision before freezing a scored run.
+2. Set `state` to an existing private directory and choose a fresh campaign
+   name. Record the digest printed by `campaign.py`. It binds both deployed
+   programs, the recipe revision, workload, harness and budget. Run once
+   without editing the checkout, scorer or spec.
+3. Capture the queue and compare it with the recorded observations.
+   [receipt.py](receipt.py) reads the swarm MCP projections and obtains
+   output hashes from the same queue. It records failures and regressions
+   with the swarm's negative memory ledger. An empty pivot list does not
+   establish a hardware ceiling.
+
+```sh
+umask 077
+name=edit-01
+base="$state/$name"
+python3 -I -B bench.py smoke "$leader"
+digest=$(python3 -I -B campaign.py "$leader" "$name" "$base.yaml" --ranks "$rank0" "$rank1")
+printf '%s\n' "$digest"
+python3 -B -m research_swarm run "$base.yaml" --warm --db "$base.sqlite"
+python3 -B receipt.py "$base.sqlite" "$name" "$base-receipt.json"
+python3 -I -B score.py "$base.yaml" "$digest" "$base-receipt.json"
+python3 -B -m research_swarm report view --db "$base.sqlite" --campaign "$name" \
+  --metric elapsed_ms --direction minimize --title 'Warm code edits (ms)' --output "$base.html"
+```
+
+The only mutable parameter is the request type. The CPU slot represents
+the single benchmark worker. That worker exercises both GPUs. No code
+diff, model edit, network change or service restart is allowed in a run.
+
+| Request | Drafting | Prior file |
+| --- | --- | --- |
+| `plain` | Disabled | In prompt |
+| `mia` | Enabled | In prompt |
+| `prediction` | Enabled | Also supplied as `prediction.content` |
+
+The prior file is always the unedited input. No candidate receives the
+answer. Request-level prediction may add no value when prompt lookup
+already finds the text. A request containing this field alone does not
+prove which internal drafter produced any particular token.
+
+## Decide
+
+[bench.py](bench.py) uses six distinct one-edit files, each with all three
+requests in a different order. One worker, 18 attempts, no retry, 200 seconds
+per trial, 45 minutes maximum. Use greedy decoding, no thinking, no prompt
+hits and no tools. The clock starts just before HTTP submission and stops at
+the final SSE marker. The engine's decode rate excludes the first token.
+Check that the draft mode and actual counters agree. Preserve all text
+except for a single optional final LF. [score.py](score.py) checks the hashes
+again and rejects incomplete or reordered evidence.
+
+Report median and range, sample count, errors, accepted and proposed tokens,
+time to first text and end-to-end latency. A candidate must pass every case
+and its slowest request must beat the fastest baseline request. Only then set
+`winner` to the reported candidate and test three previously excluded files
+with two edits each, in alternating order.
+
+```sh
+python3 -I -B bench.py holdout "$leader" --candidate "$winner" > "$base-holdout.jsonl"
+python3 -I -B score.py "$base.yaml" "$digest" "$base-receipt.json" --holdout "$base-holdout.jsonl"
+```
+
+Require the same separation and zero errors on the holdout before
+recommending a change for this workload. Overlap leaves the incumbent in
+place. A ranking in the browser is exploratory. Keep the raw queue and
+the scorer decision together. This test says nothing about general model
+quality, sampled chat, vision or sustained multi-user throughput.
