@@ -30,7 +30,8 @@ class BenchTest(unittest.TestCase):
             self.assertNotEqual(before, target)
             reference = []
             for arm in bench.ARMS:
-                request, answer = bench.request(arm, seed, "test")
+                request, answer = bench.request(arm, seed)
+                self.assertNotIn("cache_salt", request)
                 self.assertEqual(answer, target)
                 self.assertNotIn(target, request["messages"][0]["content"])
                 self.assertEqual(request.pop("draft"), arm != "plain")
@@ -51,7 +52,7 @@ class BenchTest(unittest.TestCase):
         for actual, correct in ((target, 1), (target + "\n", 1), (target + " ", 0), (target + "\n\n", 0)):
             counters = {"draft_mode": 0, "drafted": 0, "prompt_tokens": 1, "completion_tokens": 1}
             with patch.object(bench, "run_request", return_value=(actual, counters)):
-                metrics = bench.evaluate("plain", case, "same")["metrics"]
+                metrics = bench.evaluate("plain", case)["metrics"]
             self.assertEqual(metrics["correct"], correct)
             self.assertEqual(metrics["executed"], 1)
 

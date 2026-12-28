@@ -89,6 +89,7 @@ class ChecksTest(unittest.TestCase):
         def serve(body, *, barrier, finish):
             self.assertEqual(finish, "length")
             self.assertNotIn("prediction", body)
+            self.assertNotIn("cache_salt", body)
             seen.append(body["messages"][0]["content"])
             barrier.wait()
             return 500, "print " + " ".join(map(str, range(100))), {

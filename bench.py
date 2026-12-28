@@ -54,7 +54,7 @@ def fixture(seed):
     return before, prompt, target
 
 
-def request(arm, seed, salt):
+def request(arm, seed):
     require(arm in ARMS, "unknown arm")
     before, prompt, target = fixture(seed)
     payload = {
@@ -62,7 +62,8 @@ def request(arm, seed, salt):
         "temperature": 0, "seed": seed, "max_tokens": 768,
         "stream": True, "stream_options": {"include_usage": True},
         "chat_template_kwargs": {"enable_thinking": False},
-        "cache_salt": salt, "draft": arm != "plain",
+        # DeepSeek rejects cache_salt. Require zero cached tokens in the measured response.
+        "draft": arm != "plain",
     }
     if arm == "prediction":
         payload["prediction"] = {"type": "content", "content": before}
@@ -168,8 +169,8 @@ def run_request(payload):
     return text, metrics
 
 
-def evaluate(arm, seed, salt):
-    payload, target = request(arm, seed, salt)
+def evaluate(arm, seed):
+    payload, target = request(arm, seed)
     text, metrics = run_request(payload)
     # Allow only one optional terminal LF. Whitespace within the file is scored.
     metrics["correct"] = int(text.removesuffix("\n") == target)
@@ -192,7 +193,7 @@ def worker():
             arm = candidate["params"]["arm"]
             require(seed in SEEDS and candidate["candidate_id"] == arm and candidate["params"] == {"arm": arm}
                     and not candidate.get("diff") and trial["fidelity"] == 1, "unapproved trial")
-            result = evaluate(arm, seed, f"edit/{trial['campaign_id']}/{seed}/{arm}")
+            result = evaluate(arm, seed)
         except Exception as exc:
             reason = str(exc) if type(exc) is ValueError else type(exc).__name__
             result = {"error": reason[:80], "status": "failed"}
@@ -222,7 +223,7 @@ def main():
     for i, seed in enumerate(cases):
         variants = ARMS if args.operation == "smoke" else ("mia", args.candidate)
         for arm in (variants[::-1] if i % 2 else variants):
-            result = evaluate(arm, seed, f"{args.operation}/{seed}/{arm}/{os.urandom(12).hex()}")
+            result = evaluate(arm, seed)
             print(json.dumps(result, allow_nan=False), flush=True)
 
 

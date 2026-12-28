@@ -29,6 +29,11 @@ establishes that case only. The two-client check requires two distinct,
 correct outputs with overlapping text streams. It reports the total output
 tokens divided by the entire wall interval, including both prefills.
 
+The pinned [DeepSeek backend](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/serve_engine.zig)
+does not support `cache_salt`. Supplying it returns HTTP 400. Leave sessions
+disabled in the serving profile and reject any measured stream reporting
+nonzero cached input. Identical edit prompts must stay identical across arms.
+
 ## Measure new prose separately
 
 Use the [pinned Mia benchmark](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/tools/bench.py)

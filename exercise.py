@@ -110,7 +110,7 @@ def retrieval(size):
     require(size in (8192, 32768, 65536, 122880), "unsupported context")
     # Ask the served tokenizer. Count the chat framing and measure the actual prefill separately.
     rows = size // 24
-    payload, _ = request("mia", 5, "ledger-" + os.urandom(12).hex())
+    payload, _ = request("mia", 5)
     payload["max_tokens"] = 64
     for _ in range(4):
         prompt, target = ledger(rows, size)
@@ -154,7 +154,7 @@ def concurrent_edits():
     barrier = threading.Barrier(2, timeout=15)
 
     def edit(i):
-        payload, target = request("mia", 5, "overlap-" + os.urandom(12).hex())
+        payload, target = request("mia", 5)
         tag = ("copper", "silver")[i]
         msg = payload["messages"][0]
         msg["content"] = msg["content"].replace("scale_", tag + "_")
@@ -183,8 +183,7 @@ def generate(prompt, rep, streams):
         suffix = f"ed1721ab-{rep}" if streams == 1 else f"ed1721ab-m{streams}-{rep}-{i}"
         payload = {"model": MODEL, "messages": [{"role": "user", "content": prompt + suffix}],
                    "temperature": 0, "seed": 1234, "max_tokens": 256, "stream": True,
-                   "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False},
-                   "cache_salt": suffix}
+                   "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
         start, text, m = timed_request(payload, finish="length", barrier=gate)
         require(m["completion_tokens"] == 256 and m["draft_mode"] and m["drafted"] > 0, "generation changed")
         require(len(text.split()) >= 64 and "print" in text.lower() and len(set(text.lower().split())) >= 48,
