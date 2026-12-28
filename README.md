@@ -27,8 +27,8 @@ the first token per stream. End-to-end includes prefill and HTTP time.
 
 [Matched prose tests](RESULTS.md#drafting-on-the-same-prose-prompts)
 showed **28.5%** more end-to-end throughput with drafting at one client
-and **16.9%** more at two. Some responses differed, so treat the gain as
-a throughput result.
+and **16.9%** more at two. [Output hashes differed](RESULTS.md#does-batching-change-the-output)
+for some prompts. These gains measure speed only.
 
 All four retrieval tests passed up to **122,923 uncached input tokens**.
 The 32,808-token run processed 2,702 input tokens/s. For small file edits

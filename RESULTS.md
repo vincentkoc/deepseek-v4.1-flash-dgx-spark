@@ -67,6 +67,28 @@ With two clients, drafting increased median end-to-end throughput by 16.9%.
 The different outputs limit this comparison to throughput. Equal
 quality would need a separate evaluation.
 
+### Does batching change the output?
+
+The two concurrency levels originally used different prompt suffixes.
+We [swapped all 18 inputs](BENCHMARK.md#check-whether-output-follows-concurrency)
+between the two settings and repeated both draft modes. This gave four
+outputs per input. Each two-client group showed overlapping generation.
+All 36 additional responses passed the original checks. These extra
+requests do not contribute to the speed estimates.
+
+| Change on the same input | Output hashes that matched |
+| --- | ---: |
+| Default to explicit drafting at the original client count | 18/18 |
+| Toggle drafting with one client | 0/18 |
+| Toggle drafting with two clients | 16/18 |
+| Change from one to two clients with drafting off | 0/18 |
+| Change from one to two clients with drafting on | 1/18 |
+
+With the same prompts, the two-client runs agreed more often across
+draft settings. For a regression test, keep the batch size, draft flag
+and sampling settings fixed. A hash difference shows the generated text
+changed. It does not tell us which answer is better or why it changed.
+
 ## Exact file edits
 
 Keep drafting on. Median request time fell from **5.520 s to 1.620 s**

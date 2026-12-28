@@ -52,6 +52,34 @@ class ReplayTest(unittest.TestCase):
                     replay(self.rows)
                 row[field] = old
 
+    def test_cross_has_four_responses_per_prompt(self):
+        result = replay(self.rows)["draft_cross"]
+        self.assertEqual(result, {
+            "prompts": 18, "default_vs_on": 18,
+            "draft_toggle_solo": 0, "draft_toggle_paired": 16,
+            "batch_change_off": 0, "batch_change_on": 1,
+        })
+
+    def test_cross_rejects_swapped_clients_or_missing_groups(self):
+        cross = self.rows["draft_cross"]
+        cross[0]["sources"].reverse()
+        with self.assertRaisesRegex(ValueError, "cross identity"):
+            replay(self.rows)
+        cross[0]["sources"].reverse()
+        cross.pop()
+        with self.assertRaisesRegex(ValueError, "missing cross groups"):
+            replay(self.rows)
+
+    def test_cross_requires_the_same_prompt_size_and_real_overlap(self):
+        first = self.rows["draft_cross"][0]
+        first["clients"][0]["prompt_tokens"] += 1
+        with self.assertRaisesRegex(ValueError, "cross prompt size"):
+            replay(self.rows)
+        first["clients"][0]["prompt_tokens"] -= 1
+        first["stream_overlap_ms"] = 0
+        with self.assertRaisesRegex(ValueError, "text overlap"):
+            replay(self.rows)
+
     def test_cannot_promote_unobserved_work(self):
         self.rows["edits"][0]["metrics"]["prefill_ms"] += 0.1
         result = replay(self.rows)
