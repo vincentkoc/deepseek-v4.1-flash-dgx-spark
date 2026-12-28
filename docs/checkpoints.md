@@ -7,7 +7,7 @@ It leaves the deployment and weight lock alone. Add `--routers` to
 check the router weight, text bias and vision bias shapes on every
 backbone layer. That reads up to 40 more headers per model.
 With `--headers`, the checker reads every indexed header once. It also
-checks all router shapes. The three packs below took about 87 MiB in
+checks all router shapes. Mia, Plus-Ten and REAP took about 87 MiB in
 indexes, configs and headers.
 The optional lineage check reads the router rows, biases and two
 sampled experts from Mia and REAP, about 370 MiB total. It keeps the
@@ -65,14 +65,33 @@ alone. It keeps the draft model at 128 experts. The table counts tensor
 payloads, including scales, from all 127 headers. It excludes headers,
 external Engram tables and the separate Plus-Ten projection copy.
 
-| Original pack | Routed experts | Draft | Other tensors |
+| Pack | Routed experts | Draft | Other tensors |
 | --- | ---: | ---: | ---: |
 | Mia | 184.15 GiB | 6.75 GiB | 7.33 GiB |
 | Plus-Ten | 176.41 GiB | 6.75 GiB | 6.02 GiB |
 | REAP | 122.77 GiB | 6.75 GiB | 7.28 GiB |
 
-The GPU memory needed for inference also depends on weight sharding,
-the workspace and the KV pool.
+### Planned weight storage per Spark
+
+We ran the [ArcFlash](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/tree/a8d74737df4cdeff7cd7095ec65791cba918db50)
+weight planner on the CPU for both ranks. Two layouts needed changes.
+
+| Pack | First check | What passed | Planned weights per rank |
+| --- | --- | --- | ---: |
+| Mia | Passed | 384 experts | 99.56 GiB |
+| Plus-Ten | Missing layer 1 Engram projection | [Add six projections](#prepare-a-plus-ten-copy-for-arcflash) | 95.31 GiB |
+| REAP | 384-expert build rejected the config | Rebuild for 256 backbone experts | 68.75 GiB |
+
+We checked index ownership with TensorFold’s [shard reader](https://github.com/ashhart/TensorFold/blob/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e/zig/src/families/deepseek_v41/pack.zig)
+and passed all 40 backbone and three draft layers to
+[`plan.build`](https://github.com/ashhart/TensorFold/blob/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e/zig/src/families/deepseek_v41/plan.zig)
+with `world=2`, `top=true`, `dspark=true` and `float_linear=true`.
+The build includes [ArcFlash’s name mapping](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0164-mia-0002-exl3-v2-markov-and-ape.patch)
+for the two draft head layouts. The Plus-Ten run used the expected
+header for the six added tensors. Both ranks reported zero unclaimed
+tensors in each final plan. `Plan.bytes()` counts the weights. Budget
+separately for the KV pool, kernels and workspace. A header check
+cannot verify tensor values or GPU execution.
 
 ### Check the Engram projections
 
