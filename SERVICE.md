@@ -25,6 +25,36 @@ For each release include `sha256` and `bytes` from the archive receipt, and
 `verified` set to the complete object returned by `release.py --verify`.
 Use the checked packer's two-rank receipt as the second file.
 
+For example, on each rank set `rank`, `interface`, `hca`, `gid` and `seal`
+from the verified link. Set `private` to a mode 0700 directory outside
+the checkout and `artifacts` to the directory with the three final build
+receipts and engine configuration. Check the installed releases against
+those receipts. Refuse any mismatch.
+
+```bash
+set -euo pipefail
+set -C
+umask 077
+settings="$private/settings-$rank.json"
+tables_receipt="$private/tables.json"
+jq -en --arg host "$(hostname -s)" --argjson rank "$rank" \
+    --arg interface "$interface" --arg hca "$hca" --argjson gid "$gid" --arg seal "$seal" \
+    --slurpfile flags "$artifacts/engine.json" \
+    --slurpfile engine "$artifacts/engine-build.json" \
+    --slurpfile nccl "$artifacts/collectives-build.json" \
+    --slurpfile assets "$artifacts/assets-build.json" '
+    def release($r; $kind):
+      if ($r | length) == 1 and $r[0].kind == $kind
+      then $r[0] | {sha256, bytes, verified} else error("wrong release") end;
+    {host:$host, rank:$rank, network:[$interface, $hca, $gid], seal:$seal,
+     flags:$flags[0], releases:{
+       engine:release($engine; "engine"), collectives:release($nccl; "collectives"),
+       assets:release($assets; "assets")}}' >"$settings"
+```
+
+Keep these settings, the table receipt and the reviewed program digests
+outside the checkout. Each rank gets its own host, rank and link identity.
+
 [The local preparation command](rank_unit.py) rechecks the full model,
 local tables, provenance and geometry. Run it as the service user.
 Inspect the settings, code, generated command and digest before publishing.

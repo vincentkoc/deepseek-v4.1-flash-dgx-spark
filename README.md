@@ -30,6 +30,8 @@ at launch. Free the GPUs before starting.
    leader serves requests. Use an SSH forward for remote clients.
 5. [Validate tools, long input and decode throughput](BENCHMARK.md).
    Compare the same synthetic edits with and without drafting.
+6. [Choose the next experiment](TUNING.md). Follow the upstream code for
+   expert pruning, KV storage, prefix reuse and hot or cold expert placement.
 
 The controller uses Python 3.11+, Bash 4.3+, Git and OpenSSH. Keep a copy
 of the same recipe revision on each host. No password, private key or
