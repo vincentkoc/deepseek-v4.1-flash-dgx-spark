@@ -1,0 +1,6 @@
+# SSH aliases must match each Spark's short hostname.
+leader = "spark-a"
+follower = "spark-b"
+
+# Optional if the hosts have more than one direct RoCE link.
+# interface = "enp1s0f0np0"

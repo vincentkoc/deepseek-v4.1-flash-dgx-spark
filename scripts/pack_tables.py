@@ -1,5 +1,4 @@
 """Build and verify local NVMe tables with TensorFold's two-rank layout."""
-import argparse
 import fcntl
 import hashlib
 import json
@@ -8,14 +7,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-if __name__ == "__main__":
-    sys.path.insert(0, str(HERE))
 from check_rank import LOCK, ROWSIZE, SPANS, tables
-from release import install, private, require, sha_file
+from release import private, require, sha_file
 
 SAMPLES = 100000
 
@@ -104,16 +100,3 @@ def pack_tables(root, engine, lock):
         return results
     finally:
         os.close(directory)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
-    parser.add_argument("engine_sha256")
-    parser.add_argument("engine_bytes", type=int)
-    args = parser.parse_args()
-    os.umask(0o077)
-    install(args.root, "engine", args.engine_sha256, args.engine_bytes, verify_only=True)
-    engine = args.root / "runtime" / ("engine-" + args.engine_sha256)
-    records = pack_tables(args.root, engine, (HERE / "weights.lock.json").read_bytes())
-    print(json.dumps({"tables": records, "checked_per_rank": 2 * (SAMPLES + 2)}))

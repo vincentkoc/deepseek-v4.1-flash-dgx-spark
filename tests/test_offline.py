@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import offline
+from release import KINDS
 
 
 class OfflineTest(unittest.TestCase):
@@ -28,7 +29,7 @@ class OfflineTest(unittest.TestCase):
 
     def test_build_policy(self):
         with patch.object(offline, "PROFILE", self.pin):
-            for kind in offline.KINDS:
+            for kind in KINDS:
                 use_flags = kind in ("assets", "aot")
                 args = offline.command(kind, self.flags if use_flags else None)
                 for flag, value in (("--network", "none"), ("--user", "1000:1000"), ("--cap-drop", "ALL"),

@@ -1,0 +1,107 @@
+# Set up the pair
+
+## Before the first run
+
+- Use two Linux arm64 DGX Sparks with CUDA 13, NVIDIA drivers, RDMA
+  support, Python 3.11+ and systemd. The recipe uses the first user
+  (UID and GID 1000), a home directory on the root NVMe volume and a
+  filesystem that supports unnamed temporary files.
+- Give that account journal access and permission to run `systemd-run`
+  and `systemctl stop` through sudo. Start and stop from a terminal if
+  sudo prompts. The model runs as the regular user.
+- Install Docker, Git, curl and Bash 4.3+ on the leader. The account needs
+  access to Docker and the pinned NVIDIA image. The build containers run
+  without a network after the inputs have downloaded.
+- Connect both Sparks to the controller independently. Confirm the host
+  keys and test each alias with `ssh spark-a hostname` and
+  `ssh spark-b hostname`. Substitute your aliases throughout.
+  No SSH key or agent forwarding between Sparks is required.
+
+## Direct link
+
+Use one direct ConnectX cable. Assign the two usable IPv4 addresses in the
+same private /30 subnet to its ends. Match the MTU on both ends. We used
+1500. Verify RoCE v2, the GPU driver and the link on each Spark.
+
+```sh
+nvidia-smi
+rdma link show
+ip -br -4 address
+cat /proc/sys/net/ipv4/ip_local_port_range
+```
+
+The controller expects matching interface names, HCA names and IPv4 GID
+indices on both hosts. If several links qualify, set `interface` in
+`local.toml`. Keep the following TCP traffic on the cable between those
+two addresses only.
+
+| Direction | Ports | Use |
+| --- | --- | --- |
+| Follower to leader | 29578 | TensorFold startup |
+| Both directions | 50000–50255 | NCCL listeners |
+
+The [NCCL patch](../scripts/nccl_ports.py) needs the entire listener range
+inside the host's ephemeral port range. Use a recent Linux kernel with
+per-socket port range support. Keep `/etc/nccl.conf` absent so the selected
+settings take effect. The scripts leave network policy and drivers alone.
+
+## Prepare once
+
+Run the [quick start](../README.md#quick-start) from one checkout.
+`--check` checks access, the direct link, memory, disk and build tools.
+The full prepare also runs an NCCL transfer test. It checks the
+[model hashes](../scripts/weights.lock.json), stages the
+[pinned sources](../scripts/runtime.lock.json), builds the runtime, copies
+the weights and packs and verifies the per-rank tables. Re-running prepare
+rechecks existing files. Stop the service first.
+
+Keep `local.toml` and the private `.spark/` directory together on the
+controller. The latter tracks the pair and the specific launch it owns.
+Each Spark keeps the model, release archives, generated rank program,
+rank key and caches under `$HOME/models/deepseek-1214`. Retain the archives
+for startup verification. The controller provisions one shared rank key
+when both copies are absent. It refuses a half-provisioned pair.
+
+## Remote clients
+
+On your controller, replace `spark-a` with the leader's SSH alias.
+Keep the terminal open while the client is connected.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8888:127.0.0.1:8888 spark-a
+```
+
+Use `http://127.0.0.1:8888/v1` as the base URL. The server listens on
+loopback. Anyone with local access to that port can submit work.
+Close the forward with Ctrl-C when finished.
+
+## Troubleshooting
+
+| Symptom | Next step |
+| --- | --- |
+| Busy GPU or low memory | Wait for the other workload to exit, then run `./prepare.sh --check` again. |
+| No matching link | Check both IPv4 prefixes, cable state, interface selection and RoCE v2 GID. |
+| Slow first start | Watch the journal below. Subsequent starts can reuse prepared images. |
+| SSH interrupted | Run `./start.sh status` from the original checkout. An owned follower can be stopped with `./stop.sh` if the leader never started. |
+| Unexpected service or missing receipt | Inspect the unit and recover the original controller state before changing anything. |
+| Reboot | Run `./start.sh` from the original checkout. The transient units survive logout and disappear at reboot. |
+
+On either Spark, check the service and the current launch's events.
+
+```sh
+unit=tf-deepseek-1214.service
+systemctl status "$unit"
+invocation=$(systemctl show "$unit" -p InvocationID --value)
+test -n "$invocation" && journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation"
+```
+
+Both ranks must report native IB, the selected adapter and RoCE GID,
+tensor parallelism and local Engram reads. The supervisor stops its own
+engine below 1 GiB of available memory or after four seconds below 2 GiB.
+Check both hosts before restarting after a memory stop.
+
+## Test a change
+
+Run `(cd scripts && python3 -B -m unittest discover -s ../tests)` from
+the repository root. Use Linux arm64 to include the filesystem tests.
+The suite uses synthetic inputs and needs no GPU or SSH access.

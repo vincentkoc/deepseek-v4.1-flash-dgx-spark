@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
 """Fetch the public 1214 model and just the two official Engram shards."""
-import argparse
 import concurrent.futures
 import fcntl
 import hashlib
 from http.client import HTTPSConnection, IncompleteRead
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import socket
 import ssl
 import stat
-import sys
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -235,27 +232,3 @@ def run(root, data, groups, offline, workers):
         emit(verified_files=len(jobs), verified_bytes=total, seconds=round(time.monotonic()-then, 2))
     finally:
         os.close(fd)
-
-
-def main():
-    os.umask(0o077)
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("root", type=Path)
-    p.add_argument("--group", choices=GROUPS)
-    p.add_argument("--workers", type=int, choices=range(1, 7), default=4)
-    p.add_argument("--verify", action="store_true", help="no writes or network")
-    p.add_argument("--stdin-lock", action="store_true")
-    a = p.parse_args()
-    data = sys.stdin.buffer.read(16384) if a.stdin_lock else Path(__file__).with_name("weights.lock.json").read_bytes()
-    try:
-        run(a.root, data, [a.group] if a.group else GROUPS, a.verify, a.workers)
-    except Exception as exc:
-        # Signed CDN URLs from urllib exceptions must never reach logs.
-        emit(error=type(exc).__name__, status=getattr(exc, "code", 0),
-             reason="stage failed")
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

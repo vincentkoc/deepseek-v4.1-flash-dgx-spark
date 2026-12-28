@@ -9,13 +9,10 @@ __pycache__/
 *.key
 *.pem
 rank-secret
-# Local builds, worker programs, campaign reports and rank settings can
-# contain machine identifiers. Only checked manifests and aggregate results ship.
+# Keep local configuration and model artifacts out of Git.
 *.json
-!runtime.lock.json
-!weights.lock.json
-# Opt in each reviewed synthetic measurement file explicitly.
-!measurements/one-link.json
+!/scripts/runtime.lock.json
+!/scripts/weights.lock.json
 *.yaml
 *.yml
 *.html
@@ -51,3 +48,5 @@ runtime/
 reports/
 results/
 artifacts/
+/local.toml
+/.spark/

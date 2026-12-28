@@ -1,18 +1,12 @@
 """Build and run a digest-bound, foreground TensorFold rank via a transient systemd unit."""
-import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import pwd
 import re
-import shlex
 import socket
-import sys
 
 HERE = Path(__file__).resolve().parent
-if __name__ == "__main__":
-    sys.path.insert(0, str(HERE))
 from check_rank import SPANS, ROWSIZE, assets
 from pack_tables import inventory
 from rank_runtime import PROFILE, weight_stamp
@@ -158,27 +152,3 @@ def prepare_local(root, plan, expected):
     plan["inputs"] = {"model": {"files": files, "stamp": before}, table: {"files": expected, "stamp": packed}}
     payload = render(plan)
     return payload, report
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("settings", type=Path)
-    parser.add_argument("tables", type=Path)
-    parser.add_argument("--publish", metavar="REVIEWED_SHA256")
-    args = parser.parse_args()
-    os.umask(0o077)
-    root = Path(pwd.getpwuid(1000).pw_dir) / "models/deepseek-1214"
-    for path in (args.settings, args.tables):
-        require(private(path.absolute()).st_size <= 1 << 20, "receipt too large")
-    plan = json.loads(args.settings.read_bytes())
-    entries = json.loads(args.tables.read_bytes())["tables"][plan["rank"]]
-    payload, summary = prepare_local(root, plan, entries)
-    digest = hashlib.sha256(payload).hexdigest()
-    if args.publish:
-        publish(root, payload, args.publish)
-    print(json.dumps({"sha256": digest, "assets": summary, "installed": bool(args.publish)}))
-    print(shlex.join(service_argv(root, digest)))
-
-
-if __name__ == "__main__":
-    main()

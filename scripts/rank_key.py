@@ -1,5 +1,4 @@
 """Provision one pair-specific TensorFold rank key over two verified SSH connections."""
-import argparse
 import base64
 from contextlib import ExitStack, contextmanager
 import inspect
@@ -13,8 +12,6 @@ import stat
 import subprocess
 import sys
 
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from transport import ssh_command
 
 
@@ -131,15 +128,3 @@ def create(leader, follower):
         for child in children:
             if child.stdout.read(2) != b"D" or child.wait() != 0:
                 raise RuntimeError("unknown pair commit state")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("leader")
-    parser.add_argument("follower")
-    args = parser.parse_args()
-    try:
-        create(args.leader, args.follower)
-    except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
-        sys.exit("Rank key provisioning incomplete. Inspect both file identities before proceeding.")
-    print("Pair key installed and checked on both ranks.")

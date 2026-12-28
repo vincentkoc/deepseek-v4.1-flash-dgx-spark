@@ -2,7 +2,6 @@
 import fcntl
 import hashlib
 import os
-from pathlib import Path
 import re
 import shutil
 import time
