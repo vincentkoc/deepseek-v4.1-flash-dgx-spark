@@ -10,7 +10,7 @@ The optional lineage check also downloads the router rows and biases
 from Mia and REAP, about 320 MiB total. Nothing is written to disk.
 
 ```sh
-python3 -I -B scripts/inspect_pack.py mia jay sfx reap native
+python3 -I -B scripts/inspect_pack.py mia jay plus beast sfx reap native
 python3 -I -B scripts/inspect_pack.py legacy256 legacy272
 python3 -I -B scripts/inspect_pack.py --routers reap
 python3 -I -B scripts/inspect_pack.py --lineage reap
@@ -27,16 +27,18 @@ Verify your local copies before counting them toward the transfer budget.
 | --- | --- | ---: | ---: | ---: |
 | [`mia`](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw/tree/deadcf390b3057d7d4b359ba26dc42fb9a071635) | mul1 / mul1 | 384 | 198.24 | 198.24 |
 | [`jay`](https://huggingface.co/jayleaton/DeepSeek-V4.1-Flash-1214-EXL3-2.25bpw/tree/41c972505348cffc34892f03d19af5aa9225d496) | mul1 / mul1 | 384 | 154.54 | 0.00 |
+| [`plus`](https://huggingface.co/Plus-Ten/DeepSeek-V4.1-Flash-1214-EXL3-2.8bpw/tree/3953ff76ef9b44de9ec3006c05ede2810848dfc4) | mul1 / mul1 | 384 | 189.19 | 0.00 |
+| [`beast`](https://huggingface.co/randomllama/DeepSeek-V4.1-Flash-1214-BeastLlama/tree/3f033ea0bcae86349da7a6f783637d8817987d77) | mul1 / mul1 | 384 | 199.06 | 0.00 |
 | [`sfx`](https://huggingface.co/sfxnz/DeepSeek-V4.1-Flash-1214-EXL3/tree/72eafca558ce82ae241ee81e9937a64e843ce26c) | mcg / native | 384 | 382.87 | 189.13 |
 | [`reap`](https://huggingface.co/kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw/tree/3c36b03fb951ac360c862c2aeeb808341bc3e94e) | mul1 / mul1 | 256 | 136.81 | 0.00 |
 | [`native`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) | native / native | 384 | 475.25 | 189.13 |
 | [`legacy256`](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-REAP-256E/tree/76ced425f1b8200e0aae6f9a926d23396275e210) | native / native | 256 | 196.42 | 0.00 |
 | [`legacy272`](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-REAP-272E/tree/f792019bcb369768220f01088f0f7af230786982) | native / native | 272 | 207.64 | 0.00 |
 
-`mia`, `jay` and `reap` require the two raw 1214 Engram
+`mia`, `jay`, `plus`, `beast` and `reap` require the two raw 1214 Engram
 shards separately, even though their indexes report no missing files.
 
-All seven indexes cover 40 backbone layers, three 128-expert draft layers
+All nine indexes cover 40 backbone layers, three 128-expert draft layers
 and 259 vision keys. The [check](../scripts/inspect_pack.py) verifies
 all three projections per routed expert and compares a sample header
 against the index. On `reap`, all 40 router matrices had shape
@@ -44,6 +46,25 @@ against the index. On `reap`, all 40 router matrices had shape
 All **10,240 retained router rows** matched distinct original rows in
 layer order, including the text and vision biases. This checks the router
 mapping. Expert tensors, model loading, quality and speed need separate tests. See [our runtime results](results.md) for the settings we measured.
+
+### Check the Engram projections
+
+The tables and their `wkv` projections are separate. Read the
+`engram_wkv` result for layers 1 and 14 before changing checkpoints.
+
+- `mia` has a 300 MiB FP16 matrix per layer. Its 41 shard hashes match
+  [the earlier Mia revision](https://huggingface.co/Mia-AiLab/DeepSeek-V4.1-Flash-1214-EXL3-v3-2.9bpw/tree/8aa45ea4118eefed38765e226634c1ea4e34279a)
+  used by ArcFlash. Check the tokenizer and config separately.
+- `plus` lists no such matrices. Its [model card](https://huggingface.co/Plus-Ten/DeepSeek-V4.1-Flash-1214-EXL3-2.8bpw/blob/3953ff76ef9b44de9ec3006c05ede2810848dfc4/README.md)
+  points to the original FP8 weights and scales in shards 47 and 48.
+  The [ArcFlash Turbo report](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/result.json)
+  lists Mia’s two FP16 projections. Its metadata omits
+  the Plus-Ten revision. The table pins the stock pack we inspected.
+- `beast` uses packed projections with an integer trellis. Check the
+  [ArcFlash settings](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
+  before enabling `ENGRAM_X8`. That path expects Mia’s float matrices.
+
+These checks never rewrite a checkpoint or change the launcher's inputs.
 
 ## Which path to try
 

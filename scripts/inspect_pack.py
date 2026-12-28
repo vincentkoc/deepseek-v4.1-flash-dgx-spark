@@ -18,6 +18,10 @@ PACKS = {
              "deadcf390b3057d7d4b359ba26dc42fb9a071635"),
     "jay": ("jayleaton/DeepSeek-V4.1-Flash-1214-EXL3-2.25bpw",
              "41c972505348cffc34892f03d19af5aa9225d496"),
+    "plus": ("Plus-Ten/DeepSeek-V4.1-Flash-1214-EXL3-2.8bpw",
+              "3953ff76ef9b44de9ec3006c05ede2810848dfc4"),
+    "beast": ("randomllama/DeepSeek-V4.1-Flash-1214-BeastLlama",
+               "3f033ea0bcae86349da7a6f783637d8817987d77"),
     "sfx": ("sfxnz/DeepSeek-V4.1-Flash-1214-EXL3",
              "72eafca558ce82ae241ee81e9937a64e843ce26c"),
     "reap": ("kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw",
@@ -64,9 +68,14 @@ def inspect(config, weights, files, known):
     present = [files[name] for name in shards if name in files]
     require(all(f["size"] > 0 and re.fullmatch("[0-9a-f]{64}", f["lfs"]["sha256"]) for f in present),
             "missing shard size or hash")
+    projections = {}
+    for layer in (1, 14):
+        prefix = f"layers.{layer}.engram.wkv."
+        projections[layer] = sorted(k.removeprefix(prefix) for k in weights if k.startswith(prefix))
     return {
         "experts": n, "backbone": layout(weights, "layers", 40, n),
         "mtp": layout(weights, "mtp", 3, 128),
+        "engram_wkv": projections,
         "vision_keys": sum(key.startswith("vision.") for key in weights),
         "missing": sorted(shards - files.keys()),
         "listed_bytes": sum(f["size"] for f in present),
@@ -126,7 +135,8 @@ def probe(name, known, routers=False, rows=None):
     weights = json.loads(fetch(INDEX))["weight_map"]
     result = inspect(json.loads(fetch("config.json")), weights, files, known)
     # One representative expert shard by default. The first eight bytes give the JSON header length.
-    sample = "layer-05.safetensors" if name == "jay" else next(k for k in files if k.startswith("model-00006-"))
+    field = FIELDS[result["backbone"]][0]
+    sample = weights[f"layers.5.ffn.experts.0.w1.{field}"]
     shards = {sample: []}
     if routers:
         for layer in range(40):

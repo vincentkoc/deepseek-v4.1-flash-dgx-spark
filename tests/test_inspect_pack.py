@@ -36,6 +36,11 @@ class TestPacks(unittest.TestCase):
             self.assertEqual((result["listed_bytes"], result["matching_bytes"]), (19, 9))
             self.assertEqual(result["missing"], ["C"])
             self.assertEqual(result["vision_keys"], 1)
+            self.assertEqual(result["engram_wkv"], {1: [], 14: []})
+            projected = {"layers.1.engram.wkv.weight": "A", "layers.14.engram.wkv.trellis": "A",
+                         "layers.14.engram.wkv.mul1": "A", "layers.14.attn.wkv.weight": "A"}
+            self.assertEqual(packs.inspect(cfg, projected, {"A": f}, set())["engram_wkv"],
+                             {1: ["weight"], 14: ["mul1", "trellis"]})
             with self.assertRaises(ValueError):
                 packs.inspect(dict(cfg, n_routed_experts=257), weights, {}, set())
 
@@ -49,10 +54,11 @@ class TestPacks(unittest.TestCase):
         packs.check_routers(header, 256, [0])
 
     def test_only_reads_catalog_index_config_and_header(self):
-        name = "model-00006-of-00041.safetensors"
-        header = json.dumps({"x": {"data_offsets": [0, 80]}}).encode()
+        name = "model-L05.safetensors"
+        key = "layers.5.ffn.experts.0.w1.mul1"
+        header = json.dumps({key: {"data_offsets": [0, 80]}}).encode()
         prefix = len(header).to_bytes(8, "little") + header
-        contents = {name: prefix, "config.json": b"{}", packs.INDEX: json.dumps({"weight_map": {"x": name}}).encode()}
+        contents = {name: prefix, "config.json": b"{}", packs.INDEX: json.dumps({"weight_map": {key: name}}).encode()}
         catalog = {"sha": packs.PACKS["mia"][1],
                    "siblings": [{"rfilename": k, "size": len(v) + (80 if k == name else 0)}
                                 for k, v in contents.items()]}
@@ -68,7 +74,7 @@ class TestPacks(unittest.TestCase):
             buf.write(data[start:end])
 
         with patch.object(packs, "read_range", side_effect=read), patch.object(packs, "build_opener") as build, \
-                patch.object(packs, "inspect", side_effect=lambda *args: {"experts": 384}):
+                patch.object(packs, "inspect", return_value={"experts": 384, "backbone": "mul1"}):
             self.assertEqual(probe(catalog, build.return_value)["headers"], 1)
             mismatch = copy.deepcopy(catalog)
             mismatch["siblings"][0]["size"] += 1
