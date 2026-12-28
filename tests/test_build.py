@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -12,6 +13,7 @@ from unittest.mock import patch
 import bundle
 import engine_config
 import nccl_ports
+import node
 
 
 def sha(data):
@@ -36,6 +38,41 @@ class BuildTest(unittest.TestCase):
         with patch.object(bundle, "LOCK", self.lock), patch.object(bundle, "inputs", return_value=items):
             with contextlib.redirect_stdout(io.StringIO()):
                 bundle.pack(self.root, self.output)
+
+    def test_new_build_publishes_single_link_archives_before_reuse(self):
+        def fetch(inputs):
+            config = inputs / "mia/scripts/config.sh"
+            config.parent.mkdir(parents=True)
+            config.touch()
+
+        def compile_fixture(opts):
+            blob = opts.kind.encode()
+            item = {"kind": opts.kind, "bytes": len(blob), "sha256": sha(blob)}
+            path = opts.out / ("kernels" if opts.kind == "aot" else node.archive(opts.kind, item).name)
+            path.write_bytes(blob)
+            path.chmod(0o600)
+            return dict(item, file=path.name)
+
+        flags = {"TF_TP_WORLD": "2"}
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        with patch.object(node, "ROOT", self.root), patch.object(node.stage, "run"), \
+                patch.object(node.subprocess, "run") as docker, patch.object(node.sources, "fetch", fetch), \
+                patch.object(node.bundle, "pack"), patch.object(node.offline, "build", compile_fixture), \
+                patch.object(node.engine_config, "render", return_value=flags), \
+                patch.object(node.rank_unit, "PROFILE", sha(json.dumps(flags, separators=(",", ":")).encode())), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = node.build()
+            self.assertEqual(set(result["releases"]), set(node.KINDS))
+            for kind, item in result["releases"].items():
+                path = node.archive(kind, item)
+                self.assertEqual(path.stat().st_nlink, 1)
+                self.assertEqual(path.read_bytes(), kind.encode())
+            self.assertEqual(result, node.build())
+            docker.assert_called_once()
+            os.link(path, self.root / "unowned")
+            with self.assertRaisesRegex(ValueError, "invalid file"):
+                node.build()
 
     def test_reproducible_and_exclusive(self):
         self.pack()

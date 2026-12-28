@@ -158,6 +158,8 @@ def build():
             item.pop("kind")
             if not os.path.lexists(ROOT / name):
                 os.link(scratch / name, ROOT / name)
+                # Drop the staging name before sha_file requires a single private link.
+                (scratch / name).unlink()
             require(sha_file(ROOT / name) == item["sha256"], "release collision")
         result = dict(flags=flags, releases={k: artifacts[k] for k in KINDS})
         tmp = scratch / "receipt"
