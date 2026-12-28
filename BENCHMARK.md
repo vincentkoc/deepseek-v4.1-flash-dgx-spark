@@ -65,6 +65,29 @@ The client agent stays warm over a single SSH connection. It
 measures the leader's loopback HTTP interface. SSH setup and internet latency
 are outside the clock. The service stays loaded throughout.
 
+If the controller does not already have the pinned package, prepare its
+environment outside this checkout. This step uses the upstream lockfile.
+The model hosts need no benchmarking package.
+
+```bash
+set -eu
+: "${swarm:?set swarm to the absolute path of the pinned source tree}"
+umask 077
+state="$HOME/spark-1214-runs"
+mkdir -m 700 "$state"
+# Point swarm at your verified checkout of the revision linked above.
+test "$(GIT_NO_LAZY_FETCH=1 git -C "$swarm" rev-parse HEAD)" = f355bd1954695ddf70b4c0f1cc890367aa68675f
+(cd "$swarm" && uv export --frozen --no-dev --no-emit-project) >"$state/requirements.txt"
+uv venv --python 3.12 "$state/env"
+uv pip install --python "$state/env/bin/python" --require-hashes -r "$state/requirements.txt"
+. "$state/env/bin/activate"
+export PYTHONPATH="$swarm/src"
+python3 -B -m research_swarm --help
+```
+
+Set `rank0` and `rank1` to the lowercase SHA-256 hashes of the programs
+installed by [rank_unit.py](rank_unit.py).
+
 1. Inspect one unscored warmup per request type using seed 5. Require exact
    edits and verified execution in all three. If a warmup fails, diagnose it
    and make a new revision before freezing a scored run.

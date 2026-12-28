@@ -13,6 +13,24 @@ with Mia's matching patches. The first profile keeps all experts, enables
 DSpark and uses two slots, a 131,072-token context and a 262,144-token
 shared pool. It targets text and tools.
 
+## What the pair delivered
+
+With the model warm, one cable and all experts retained, these were the
+medians on [our measured pair](RESULTS.md). The text window excludes
+the first token per stream. End-to-end includes prefill and HTTP time.
+
+| Workload | Text tokens/s | End-to-end tokens/s | First text |
+| --- | ---: | ---: | ---: |
+| One prose stream | **55.46** | 53.20 | 215 ms |
+| Two simultaneous streams, total | **85.52** | 80.48 | 443 ms per client |
+
+All four retrieval tests passed up to **122,923 uncached input tokens**.
+The 32,808-token run processed 2,702 input tokens/s. For small file edits
+that mostly copy existing text, drafting cut median latency from 5.52 s
+to 1.62 s. Supplying the file twice with `prediction` showed no additional
+gain. See the [trial ranges and limitations](RESULTS.md#exact-file-edits)
+or [replay the arithmetic](RESULTS.md#recalculate-the-results).
+
 ## Start here
 
 Use two Linux arm64 hosts with a single GB10 GPU each, CUDA 13,
