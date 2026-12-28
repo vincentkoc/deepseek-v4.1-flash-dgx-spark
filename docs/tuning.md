@@ -162,7 +162,7 @@ use a fresh prompt for every timing. Change one profile at a time.
 | --- | --- |
 | Quality 4K → 8K | Same Mia weights. Verify the workspace size on both ranks. |
 | [Plus-Ten + Turbo](checkpoints.md#prepare-a-plus-ten-copy-for-arcflash) | Check both Engram projections. This trial changes the weights and sets the decode expert threshold to 0.85. |
-| [REAP](checkpoints.md#what-the-files-contain) | Use the 256-expert model and a matching engine and kernel build. The draft still uses 128. |
+| [REAP](checkpoints.md#build-for-reap-or-test-fixed-widths) | Use the 256-expert model and a matching engine and kernel build. The draft still uses 128. |
 | [ds41-fast](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) | Pack the original checkpoint for two ranks. Check local disk reads separately for experts and Engram. |
 
 <details>

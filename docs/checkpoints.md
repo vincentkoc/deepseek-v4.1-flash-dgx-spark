@@ -103,6 +103,62 @@ tensors in each final plan. `Plan.bytes()` counts the weights. Budget
 separately for the KV pool, kernels and workspace. A header check
 cannot verify tensor values or GPU execution.
 
+### Build for REAP or test fixed widths
+
+The stock ArcFlash build expects 384 experts. For the 256-expert
+REAP pack, change only the backbone count. Keep the 128-expert draft.
+
+An optional second change extends [ArcFlash’s fixed-width prefill](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L70)
+to all 40 backbone layers. The original table stops at 20 and both
+width checks require 384 experts. With `--fixed-widths`, the planner
+can also select a specialized kernel for a uniform group of 256.
+Mixed widths still use the general kernel.
+
+<details>
+<summary>Generate a patch and compare the CPU plans</summary>
+
+Use fresh, disposable source trees. Set `ARC` to the absolute path of
+[ArcFlash a8d7473](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/tree/a8d74737df4cdeff7cd7095ec65791cba918db50)
+and `TF` to [TensorFold 1ce28b9](https://github.com/ashhart/TensorFold/tree/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e).
+Run from this recipe. `WORK` is an empty scratch directory.
+
+```sh
+set -eu
+export LC_ALL=C
+for p in "$ARC"/zig/patches-upstream/*.patch; do
+  git -C "$TF" apply --check "$p"
+  git -C "$TF" apply "$p"
+done
+python3 -I -B scripts/arc_widths.py "$TF" --experts 256 > "$WORK/0900-widths.patch"
+git -C "$TF" apply --check "$WORK/0900-widths.patch"
+```
+
+[The generator](../scripts/arc_widths.py) checks the three input files
+and the resulting edits. For the experiment, add `--fixed-widths` to
+the Python command. Use `--experts 384 --fixed-widths` for Mia.
+For stock Mia, skip the extra patch.
+
+Place the generated patch last in the disposable ArcFlash tree’s
+`zig/patches-upstream/` before [building the engine](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/Dockerfile#L113-L122).
+Rebuild the matching assets. Keep both ranks on the same build.
+Preserve upstream notices and record the changes if distributing it.
+
+We compared the CPU planner with `TF_DSV41_GM_FIXED` off and on
+for each build. The table counts specialized calls per rank in a
+4,096-row FP8 v2 prefill plan. Both ranks agreed.
+
+| Pack | Original width checks | Extended checks |
+| --- | ---: | ---: |
+| Mia, 384 experts | 38 | 72 |
+| REAP, 256 experts | 0 | 72 |
+
+At 1,024 rows the counts matched the table. At 512 they were all zero.
+Toggling the flag changed only kernel names in the serialized plans.
+The runtime can fall back to general kernels. Measure actual prefill
+time and check answers before choosing a build.
+
+</details>
+
 ### Check the Engram projections
 
 The tables and their `wkv` projections are separate. Read the
