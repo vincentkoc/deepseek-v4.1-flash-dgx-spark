@@ -79,3 +79,19 @@ class TestPacks(unittest.TestCase):
             contents[name] = (4 << 20).to_bytes(8, "little")
             with self.assertRaisesRegex(ValueError, "header budget"):
                 probe(catalog, build.return_value)
+
+    def test_exact_parent_rows_and_both_biases(self):
+        def rows(n, bad=None):
+            spec = {}
+            buf = b"header"
+            for k, dtype, w in (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4)):
+                spec[f"layers.5.ffn.gate.{k}"] = {"dtype": dtype, "data_offsets": [len(buf)-6, len(buf)-6+n*w]}
+                buf += b"".join((i + int(k == bad)).to_bytes(w, "little") for i in range(n))
+            return packs.fingerprints(lambda _, a, b: buf[a:b], "a", 6, spec, 5, n)
+
+        parent = rows(384)
+        self.assertEqual(packs.retained(parent, rows(256)), 256)
+        for child in (rows(256, "bias"), rows(256, "bias_vl"), parent[:255], parent[:256][::-1],
+                      parent[:255] + [parent[0]]):
+            with self.assertRaises(ValueError):
+                packs.retained(parent, child)

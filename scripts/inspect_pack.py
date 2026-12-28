@@ -1,5 +1,6 @@
-"""Compare public checkpoint layouts before transferring any weight data."""
+"""Inspect public checkpoint layouts and optionally compare REAP gate rows."""
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -80,7 +81,28 @@ def check_routers(header, n, layers):
             require(header[base + key]["shape"] == shape, f"router shape mismatch in layer {layer}")
 
 
-def probe(name, known, routers=False):
+def fingerprints(fetch, path, base, header, layer, count):
+    # Only the two related EXL3 packs use this path. Hash each gate row together
+    # with both biases so a valid-looking router permutation cannot hide a stale bias.
+    columns = []
+    for key, dtype, width in (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4)):
+        spec = header[f"layers.{layer}.ffn.gate.{key}"]
+        a, b = spec["data_offsets"]
+        require(spec["dtype"] == dtype and 0 <= a < b and b - a == width * count, "gate layout")
+        data = fetch(path, base + a, base + b)
+        columns.append([data[i:i + width] for i in range(0, len(data), width)])
+    return [hashlib.sha256(b"".join(row)).digest() for row in zip(*columns, strict=True)]
+
+
+def retained(parent, child):
+    require(len(parent) == len(set(parent)) == 384 and len(child) == 256, "ambiguous router")
+    index = {v: i for i, v in enumerate(parent)}
+    indices = [index.get(row, -1) for row in child]
+    require(-1 not in indices and sorted(set(indices)) == indices, "router or bias mismatch")
+    return len(indices)
+
+
+def probe(name, known, routers=False, rows=None):
     repo, revision = PACKS[name]
     client = build_opener(ProxyHandler({}), PublicRedirect())
     url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
@@ -95,7 +117,7 @@ def probe(name, known, routers=False):
     def fetch(path, start=0, stop=None):
         size = files[path]["size"]
         end = size if stop is None else stop
-        require(0 <= start < end <= size and end <= 16 << 20, "metadata budget")
+        require(0 <= start < end <= size and end - start <= 16 << 20, "range budget")
         out = io.BytesIO()
         read_range(client, f"https://huggingface.co/{repo}/resolve/{revision}/{path}", out,
                    size, start, end, threading.Event())
@@ -120,7 +142,18 @@ def probe(name, known, routers=False):
                 and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - 8 - size,
                 "sample disagrees with index or length")
         check_routers(header, result["experts"], layers)
+        if rows is not None:
+            for layer in layers:
+                rows[layer] = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
     result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers else 0)
+    return result
+
+
+def compare_reap(known):
+    parent, child = {}, {}
+    probe("mia", known, True, parent)
+    result = probe("reap", known, True, child)
+    result["matched_router_rows"] = sum(retained(parent[i], child[i]) for i in range(40))
     return result
 
 
@@ -128,11 +161,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", choices=PACKS, nargs="+")
     parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
+    parser.add_argument("--lineage", action="store_true", help="compare REAP router and bias data with Mia (~320 MiB)")
     args = parser.parse_args()
+    if args.lineage and args.pack != ["reap"]:
+        parser.error("--lineage requires just the reap pack")
     lock = manifest(Path(__file__).with_name("weights.lock.json").read_bytes())
     known = {(f["bytes"], f["sha256"]) for group in ("model", "engram") for f in lock[group]["files"]}
     for name in dict.fromkeys(args.pack):
         try:
-            print(json.dumps(probe(name, known, args.routers)), flush=True)
+            report = compare_reap(known) if args.lineage else probe(name, known, args.routers)
+            print(json.dumps(report), flush=True)
         except Exception as error:
-            raise SystemExit(f"{name} metadata check failed ({type(error).__name__})") from None
+            raise SystemExit(f"{name} check failed ({type(error).__name__})") from None
