@@ -145,6 +145,59 @@ PY
 
 </details>
 
+## KV memory per Spark
+
+**Keep FP8 replicated for two 128K slots.** At our 262,144-token pool
+size, splitting the compressed rows across both GPUs saves only
+182 MiB per Spark. Each rank [sends selected rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/kv/split.zig)
+to its peer. Measure that cost before enabling the split. With a
+1,048,576-token pool the saving grows to about 730 MiB per Spark.
+
+<details>
+<summary>Check the pool size before increasing context</summary>
+
+We ran TensorFold’s [layout code](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/kv/layout.zig#L99-L123)
+and [pool accounting](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/sessions/pool.zig#L403-L421)
+on ARM64 with Zig 0.17.0. We checked both ranks with the upstream
+and ArcFlash sources. The table shows MiB of KV tensors **per rank**,
+including the extra pages for null and discarded writes. Allow separate
+space for weights, workspace, allocator overhead and the OS.
+
+| Compressed rows | Bytes/token | 262,144 tokens | 1,048,576 tokens | 4,194,304 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| FP8 replicated | 1,790 | 447.94 | 1,790.44 | 7,160.44 |
+| FP8 split | 1,060 | 265.79 | 1,060.79 | 4,240.79 |
+| FP4 replicated | 1,290 | 322.81 | 1,290.31 | 5,160.31 |
+| FP4 split | 810 | 203.05 | 810.55 | 3,240.55 |
+
+For 1214, layers 2, 8 and 14 store a row every two tokens. Layer 20
+stores one per token. Multiply that total of 2.5 by the compressed
+row size (584 or 384 bytes) plus the 132-byte index row. Splitting
+halves only the compressed part. Bytes/token excludes the extra pages.
+
+The [CUDA path](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/cuda_kv.zig#L190-L204)
+uses FP8 by default. FP4 here is a sizing calculation. We haven't served
+FP4 KV or tested million-token requests on this pair.
+
+From the [pinned TensorFold checkout](../scripts/runtime.lock.json),
+run the layout assertions without loading the model.
+
+```sh
+zig test -O ReleaseSafe --dep sessions \
+  -Mroot=zig/src/families/deepseek_v41/kv/layout.zig \
+  -Msessions=zig/src/sessions/pool.zig
+```
+
+</details>
+
+[Mia’s optional display memory](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/README.md#L204)
+uses [spark-attic](https://github.com/bertholomus/spark-attic/blob/47c6d47aab3c59ad832ba3add5f8aafd51ed4d49/README.md#L29-L52) on supported headless systems.
+Our [launcher](../scripts/engine_config.py) disables it. A driver setting
+alone won’t put the pool there. Check driver support and, if installed,
+run `atticd --probe-display` to see whether a display is active.
+Stop the borrowing engine before reconnecting a monitor. Moving our
+entire pool would save at most 448 MiB per rank.
+
 ## Repeated turns
 
 Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)
@@ -155,6 +208,24 @@ chats competed for two slots. TensorFold restored all six follow-ups
 from disk. At least one reply changed. [Snapshots](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_snapshot.zig)
 can retain prompt data. Use synthetic conversations to test them.
 They do not raise the active context limit.
+
+<details>
+<summary>Locate the first reply that changes after an NVMe restore</summary>
+
+Keep the fresh run’s `replies.jsonl` private. Use identical references,
+seeds, turn counts and reply lengths. On the leader, set
+`TF_DSV41_SESSION_SLOTS_FRESH="$fresh/replies.jsonl"` for the disk run,
+where `fresh` is the original output directory.
+The [session CLI](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig#L85-L141)
+compares prompt lengths and reply tokens by chat and turn. It reports
+mismatches and exits nonzero. Start with the first difference in each
+chat, since later prompts include earlier replies.
+
+Check `hits_disk` and `hits_ram` in `stats.json`. Leave
+`TF_DSV41_SESSION_SLOTS_TIERS` unset for a disk-only test. Setting it
+to `1` requires hits on both tiers.
+
+</details>
 
 ## Expert routing
 
