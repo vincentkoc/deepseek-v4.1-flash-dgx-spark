@@ -67,6 +67,16 @@ class Transport(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 node.status()
 
+    def test_runtime_checks_follow_first_forward(self):
+        def journal(*events):
+            return "\n".join("tf1214 " + json.dumps({"event": tag}) for tag in events)
+
+        boot = ("native-ib", "native-adapter", "tp-roce", "roce-gid", "buffers", "engram-sharded")
+        self.assertEqual(node.runtime_checks(journal(*boot)), dict(roce=True, engram=False))
+        self.assertEqual(node.runtime_checks(journal("engram-uring")), dict(roce=False, engram=True))
+        for read in ("engram-read", "engram-uring"):
+            self.assertEqual(node.runtime_checks(journal(*boot, read)), dict(roce=True, engram=True))
+
     def test_chat_must_match(self):
         response = dict(model=client.MODEL, choices=[dict(message=dict(content="42"), finish_reason="stop")],
                         usage=dict(prompt_tokens=10, completion_tokens=2))
@@ -74,6 +84,41 @@ class Transport(unittest.TestCase):
             self.assertTrue(client.ask("example", "42")["correct"])
             with self.assertRaises(ValueError):
                 client.ask("example", "41")
+
+    def test_stream_timing_starts_on_text(self):
+        def event(**val):
+            return b"data: " + json.dumps({"choices": [], **val}).encode()
+
+        def delta(text=None, stop=None):
+            return event(choices=[dict(index=0, delta=dict(content=text), finish_reason=stop)])
+
+        def usage(cache=0, seconds=10):
+            return event(usage=dict(prompt_tokens=32800, completion_tokens=8,
+                                    prompt_tokens_details=dict(cached_tokens=cache)),
+                         tensorfold=dict(prefill_seconds=seconds))
+
+        chunks = [b": waiting", delta(), b"", delta("test"), delta("seal"), delta(stop="stop")]
+        done = b"data: [DONE]"
+        with mock.patch("client.time.monotonic", side_effect=[11, 11.2]):
+            stats = client.read_seal(chunks + [usage(), done], "testseal", 32800, 1)
+        self.assertEqual(stats, dict(correct=True, prompt_tokens=32800, output_tokens=8, first_text_ms=10000,
+                                     prefill_tokens_per_s=3280, total_ms=10200))
+        for tail in ([usage()], [done], [usage(1), done], [usage(seconds=0), done], [usage(), usage(), done]):
+            with self.assertRaises(ValueError):
+                client.read_seal(chunks + tail, "testseal", 32800, 1)
+        with self.assertRaises(ValueError):
+            client.read_seal(chunks + [usage(), done], "wrong", 32800, 1)
+
+    def test_bench_uses_tokenizer_before_generation(self):
+        with mock.patch("client.api", side_effect=[{"count": 28000}, {"count": 32806}, {"correct": True}]) as api:
+            self.assertTrue(client.bench()["correct"])
+        self.assertEqual([c.args[0] for c in api.call_args_list],
+                         ["/v1/tokenize", "/v1/tokenize", "/v1/chat/completions"])
+        seal, tokens = api.call_args.kwargs["seal"]
+        self.assertEqual(api.call_args.args[1]["messages"][0]["content"].count(seal), 1)
+        self.assertEqual(tokens, 32806)
+        with mock.patch("client.api", return_value={"count": 1}), self.assertRaises(ValueError):
+            client.bench()
 
     def test_health_requires_explicit_idle(self):
         for live, idle in (({}, False), (dict(connections=1, waiting=0), False),
@@ -93,6 +138,9 @@ class TwoSparks(unittest.TestCase):
         self.events, self.units = [], [None, None]
         self.nodes = [node_info(0), node_info(1)]
         self.idle = True
+        self.roce = [True, True]
+        self.engram = [False, False]
+        self.after_inference = [True, True]
         stack.enter_context(mock.patch("spark.call", side_effect=self.call))
         self.admin = stack.enter_context(mock.patch("spark.admin", side_effect=self.sudo))
         stack.enter_context(mock.patch("spark.client", side_effect=self.client))
@@ -118,6 +166,8 @@ class TwoSparks(unittest.TestCase):
             self.assertTrue(args[1][0]["name"].endswith(f"-r{i}of2.bin"))
             return dict(digest=str(i) * 64, assets=dict(files=8, sha256="b" * 64))
         if action == "status":
+            if args == (True,) and self.units[i]:
+                return dict(self.units[i], roce=self.roce[i], engram=self.engram[i])
             return self.units[i]
         self.assertIn(action, ("install", "verify"))
 
@@ -137,7 +187,43 @@ class TwoSparks(unittest.TestCase):
         self.assertEqual(host, HOSTS[0])
         if action == "health":
             return dict(ready=True, idle=self.idle)
+        self.events.append((host, action))
+        if action == "smoke":
+            self.engram = list(self.after_inference)
         return dict(correct=True)
+
+    def test_open_tables_on_first_inference(self):
+        spark.prepare(HOSTS, "", False)
+        self.events.clear()
+        spark.start(HOSTS, "")
+        self.assertEqual(self.events[-5:], [(HOSTS[0], "status"), (HOSTS[1], "status"), (HOSTS[0], "smoke"),
+                                           (HOSTS[0], "status"), (HOSTS[1], "status")])
+        self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
+
+    def test_transport_or_busy_blocks_warmup(self):
+        spark.prepare(HOSTS, "", False)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.roce[1] = False
+            with self.assertRaisesRegex(ValueError, "RoCE"):
+                spark.start(HOSTS, "")
+            self.assertNotIn((HOSTS[0], "smoke"), self.events)
+            spark.stop(HOSTS)
+            self.roce[1] = True
+            self.idle = False
+            with self.assertRaisesRegex(ValueError, "idle"):
+                spark.start(HOSTS, "")
+        self.assertNotIn((HOSTS[0], "smoke"), self.events)
+
+    def test_engram_required_on_both_ranks_after_warmup(self):
+        spark.prepare(HOSTS, "", False)
+        for rank in (0, 1):
+            self.after_inference = [i != rank for i in (0, 1)]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "Engram"):
+                spark.start(HOSTS, "")
+            with self.assertRaisesRegex(ValueError, "verified pair"):
+                spark.status(HOSTS, True)
+            self.assertNotIn((HOSTS[0], "bench"), self.events)
+            spark.stop(HOSTS)
 
     def test_check_and_full_cycle(self):
         spark.prepare(HOSTS, "", True)

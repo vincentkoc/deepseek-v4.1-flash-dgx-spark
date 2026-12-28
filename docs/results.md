@@ -41,9 +41,28 @@ Each row is one uncached request. The answer had to match a unique
 | 65,582 | 25.163 s | 25.104 s | 2,612.4 | 1/1 |
 | 122,923 | 49.198 s | 49.089 s | 2,504.1 | 1/1 |
 
-The first cold launch took 569 seconds. We verified a chat completion,
-a structured tool call, Messages token accounting and a reasoning answer.
-These measurements used a site-specific launcher with the same pinned
-engine and model. The portable launcher has separate controller tests.
+Run `./start.sh bench` on an idle pair for a fresh 32K sample. The
+client sizes a synthetic manifest with the served tokenizer and checks
+a unique seal near its middle. First text includes request time through
+the first content chunk. Prefill rate uses the engine's own prefill time.
+Cached input, incomplete streams and incorrect answers fail the check.
+Tokenizer setup and SSH time are outside the timed request.
+
+## Headless restart
+
+The first cold launch took 569 seconds. After rebooting each host once,
+we started the pair manually with prepared weights. The successful
+attempt took **191 seconds** from follower start confirmation to the
+first correct answer. An earlier launch had already loaded the weights,
+so these timings cannot isolate the benefit of the cache.
+
+Both ranks reported local Engram reads after that first request.
+Tool arguments, Messages, reasoning and cancellation passed. Two edits
+ran concurrently and both matched the expected output.
+
+The portable benchmark client retrieved the right seal from 32,849
+uncached tokens. First text arrived in 11.932 s at 2,760.1 input tokens/s
+in this single run. The hardware tests used our site launcher. We tested
+the portable controller separately.
 
 [Full run and replay instructions](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/RESULTS.md#recalculate-the-results) · [Original numeric measurements](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/measurements/one-link.json)

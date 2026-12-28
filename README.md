@@ -28,8 +28,9 @@ follower**. The leader downloads the weights, builds the engine and sends
 the model over the cable. Both GPUs need to be idle with at least 110 GiB
 of available memory each. The first load took about 9½ minutes on our pair.
 
-Start launches the follower first, checks RoCE and Engram on both ranks,
-then asks the model for 17 + 25. Wait for `Ready`.
+Start launches the follower first and checks RoCE on both ranks. It asks
+for 17 + 25 to open the local Engram tables, then checks both ranks for
+those reads. Wait for `Ready`.
 
 ## Send a request
 
@@ -47,7 +48,7 @@ curl -fsS http://127.0.0.1:8888/v1/chat/completions \
 | Command | What it does |
 | --- | --- |
 | `./start.sh status` | Check both ranks and the leader's API. |
-| `./start.sh bench` | Look up a unique seal in 500 synthetic records. Print token counts and total request time. |
+| `./start.sh bench` | Time a 32K lookup. Check the answer, first text, prefill rate and total time. |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
 | `./start.sh restart` | Stop and start both ranks without rebooting either host. |

@@ -58,6 +58,12 @@ def link(interface):
     return choices[0]
 
 
+def runtime_checks(log):
+    events = {json.loads(line[7:])["event"] for line in log.splitlines() if line.startswith("tf1214 ")}
+    return {"roce": {"native-ib", "native-adapter", "tp-roce", "roce-gid"} <= events,
+            "engram": bool(events.intersection({"engram-uring", "engram-read"}))}
+
+
 def status(prove=False):
     fields = "LoadState,ActiveState,Description,MainPID,InvocationID"
     result = subprocess.run(["systemctl", "show", "--all", "--property=" + fields, rank_unit.UNIT],
@@ -80,9 +86,7 @@ def status(prove=False):
         if prove:
             log = read("journalctl", "--quiet", "--no-pager", "-o", "cat",
                        "_SYSTEMD_INVOCATION_ID=" + unit["InvocationID"])
-            events = {json.loads(line[7:])["event"] for line in log.splitlines() if line.startswith("tf1214 ")}
-            require({"native-ib", "native-adapter", "tp-roce", "roce-gid"} <= events
-                    and events.intersection({"engram-uring", "engram-read"}), "missing RoCE or Engram proof")
+            unit.update(runtime_checks(log))
     return unit
 
 

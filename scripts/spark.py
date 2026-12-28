@@ -220,6 +220,15 @@ def stop(hosts):
     print("Both ranks stopped.")
 
 
+def verify_ranks(hosts, activation, *, after_request):
+    for i, host in enumerate(hosts):
+        unit = call(host, "status", True)
+        owned(unit, activation, i)
+        require(unit["roce"], f"{host} has no native RoCE evidence")
+        if after_request:
+            require(unit["engram"], f"{host} has no local Engram reads after inference")
+
+
 def start(hosts, nic):
     pair = load("pair.json", hosts)
     require(pair, "run ./prepare.sh first")
@@ -243,13 +252,17 @@ def start(hosts, nic):
         print("Waiting for both ranks. First load can take several minutes.", flush=True)
         deadline = time.monotonic() + 1800
         while time.monotonic() < deadline:
-            ready = client(hosts[0], "health")["ready"]
-            for i, host in enumerate(hosts):
-                owned(call(host, "status", ready), activation, i)
-            if ready:
+            health = client(hosts[0], "health")
+            if health["ready"]:
+                require(health["idle"], "need an idle leader for the startup check")
+                verify_ranks(hosts, activation, after_request=False)
+                # TensorFold can open the Engram tables lazily on the first forward pass.
                 require(client(hosts[0], "smoke")["correct"], "smoke test failed")
+                verify_ranks(hosts, activation, after_request=True)
                 print("Ready. The leader serves http://127.0.0.1:8888/v1")
                 return
+            for i, host in enumerate(hosts):
+                owned(call(host, "status"), activation, i)
             time.sleep(10)
         raise TimeoutError("ranks did not become ready in 30 minutes")
     except (Exception, KeyboardInterrupt):
@@ -259,20 +272,24 @@ def start(hosts, nic):
 
 def status(hosts, bench):
     activation = load("active.json", hosts)
-    both = True
+    verified = True
     for i, host in enumerate(hosts):
-        unit = call(host, "status")
+        unit = call(host, "status", True)
         if unit is None:
-            both = False
+            verified = False
             print(host, "stopped")
-        else:
-            owned(unit, activation, i)
+            continue
+        owned(unit, activation, i)
+        if unit["roce"] and unit["engram"]:
             print(host, "active")
-    if both:
+        else:
+            verified = False
+            print(host, "waiting for", "Engram reads" if unit["roce"] else "native RoCE")
+    if verified:
         health = client(hosts[0], "health")
         print("API", "ready" if health["ready"] else "warming or unavailable")
     if bench:
-        require(both and health["idle"], "need an idle, ready pair")
+        require(verified and health["idle"], "need an idle, verified pair")
         print(json.dumps(client(hosts[0], "bench")))
 
 
