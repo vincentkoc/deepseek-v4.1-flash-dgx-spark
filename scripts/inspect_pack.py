@@ -4,6 +4,7 @@ from functools import partial
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -128,7 +129,7 @@ def expert(fetch, path, base, header, layer, slot):
     return tensors
 
 
-def count_payload(header, totals):
+def count_payload(header, totals, widths):
     """Count stored bytes including quantization scales, without fetching tensor data."""
     cursor = 0
     for name, tensor in sorted(header.items(), key=lambda pair: pair[1]["data_offsets"]):
@@ -136,12 +137,33 @@ def count_payload(header, totals):
         require(type(start) is int and type(end) is int and start == cursor <= end, "invalid payload span")
         if name.startswith("layers.") and ".ffn.experts." in name:
             group = "routed"
+            if name.endswith(".trellis"):
+                _, layer, _, _, _, projection, _ = name.split(".")
+                shape = tensor["shape"]
+                require(tensor["dtype"] == "I16" and len(shape) == 3
+                        and all(type(d) is int and d > 0 for d in shape)
+                        and math.prod(shape) * 2 == end - start, "invalid trellis shape")
+                gate_up, down = widths.setdefault(int(layer), ([], []))
+                (down if projection == "w2" else gate_up).append(shape[2])
         elif name.startswith("mtp."):
             group = "draft"
         else:
             group = "other"
         totals[group] += end - start
         cursor = end
+
+
+def uniform_layers(widths, experts):
+    """A fixed-width gate kernel needs both w1 and w3 to agree across every routed expert."""
+    require(widths.keys() == set(range(40)), "missing trellis layer")
+    counts = {"gate_up_40": 0, "gate_up_48": 0, "down_48": 0}
+    for gate_up, down in widths.values():
+        require(len(gate_up) == 2 * experts and len(down) == experts, "missing expert widths")
+        words = set(gate_up)
+        counts["gate_up_40"] += words == {40}
+        counts["gate_up_48"] += words == {48}
+        counts["down_48"] += set(down) == {48}
+    return counts
 
 
 def probe(name, known, routers=False, rows=None, *, headers=False):
@@ -179,6 +201,7 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
         for layer in range(40):
             path = weights[f"layers.{layer}.ffn.gate.weight"]
             shards.setdefault(path, []).append(layer)
+    widths = {}
     for path, layers in shards.items():
         require(re.fullmatch(r"[\w-]+\.safetensors", path), "unexpected shard name")
         size = int.from_bytes(fetch(path, 0, 8), "little")
@@ -190,13 +213,15 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
                 "sample disagrees with index or length")
         check_routers(header, result["experts"], layers)
         if headers:
-            count_payload(header, result["payload_bytes"])
+            count_payload(header, result["payload_bytes"], widths)
         if rows is not None:
             for layer in layers:
                 gate = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
                 # Keep only the two sample headers until we know the original expert IDs.
                 read = partial(expert, fetch, path, 8 + size, header, layer) if layer in SAMPLES else None
                 rows[layer] = gate, read
+    if headers and result["backbone"] != "native":
+        result["uniform_layers"] = uniform_layers(widths, result["experts"])
     result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers or headers else 0)
     return result
 
@@ -220,7 +245,7 @@ if __name__ == "__main__":
     parser.add_argument("pack", choices=PACKS, nargs="+")
     parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--headers", action="store_true", help="read all shard headers and count payload bytes by group")
+    mode.add_argument("--headers", action="store_true", help="count payload bytes and check uniform expert widths from all headers")
     mode.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
     args = parser.parse_args()
     if args.lineage and args.pack != ["reap"]:

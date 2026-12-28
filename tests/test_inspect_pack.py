@@ -91,8 +91,8 @@ class TestPacks(unittest.TestCase):
         for i in range(2):
             filename = f"model-L0{i}.safetensors"
             # Split routers across files. Put the last span first in the header.
-            header = {f"mtp.{i}.ffn.experts.0.w1.mul1": dict(data_offsets=[4, 7]),
-                      f"layers.{i+5}.ffn.experts.0.w1.mul1": dict(data_offsets=[0, 4])}
+            header = {f"mtp.{i}.ffn.experts.0.w1.weight": dict(data_offsets=[4, 7]),
+                      f"layers.{i+5}.ffn.experts.0.w1.weight": dict(data_offsets=[0, 4])}
             for layer in range(i, 40, 2):
                 for field, shape in (("weight", [384, 5120]), ("bias", [384]), ("bias_vl", [384])):
                     pos = 7 + len(header) - 2
@@ -110,7 +110,7 @@ class TestPacks(unittest.TestCase):
             self.assertLessEqual(end, len(data))
             buf.write(data[start:end])
 
-        result = dict(experts=384, backbone="mul1", missing=[])
+        result = dict(experts=384, backbone="native", missing=[])
         with patch.object(packs, "read_range", side_effect=read), patch.object(packs, "build_opener") as build, \
                 patch.object(packs, "inspect", return_value=result):
             def run():
@@ -123,15 +123,46 @@ class TestPacks(unittest.TestCase):
             report = run()
             self.assertEqual((report["routers"], report["headers"]), (40, 2))
             self.assertEqual(report["payload_bytes"], dict(routed=8, draft=6, other=120))
+            self.assertNotIn("uniform_layers", report)
             result["missing"] = ["shard"]
             with self.assertRaisesRegex(ValueError, "complete index"):
                 run()
+
+    def test_widths_follow_all_shards_and_exclude_mtp(self):
+        widths = {}
+        for expert in (0, 1):
+            header = {"mtp.0.ffn.experts.0.w1.trellis": dict(data_offsets=[0, 6])}
+            cursor = 6
+            for layer in range(40):
+                for w in (1, 2, 3):
+                    words = 40 if w != 2 and layer < 8 else 48
+                    if expert == 1 and (layer, w) in ((1, 3), (12, 2)):
+                        words = 32
+                    name = f"layers.{layer}.ffn.experts.{expert}.w{w}.trellis"
+                    header[name] = dict(shape=[1, 1, words], dtype="I16",
+                                        data_offsets=[cursor, cursor + words * 2])
+                    cursor += words * 2
+            packs.count_payload(header, {"draft": 0, "routed": 0}, widths)
+        self.assertEqual(packs.uniform_layers(widths, 2),
+                         {"gate_up_40": 7, "gate_up_48": 32, "down_48": 39})
+        with self.assertRaisesRegex(ValueError, "missing expert"):
+            packs.uniform_layers(widths, 3)
+        del widths[39]
+        with self.assertRaisesRegex(ValueError, "missing trellis"):
+            packs.uniform_layers(widths, 2)
+
+    def test_trellis_byte_count_and_shape_must_match(self):
+        key = "layers.0.ffn.experts.0.w2.trellis"
+        for shape in ([1, 1, 48], [1, 40], [True, 1, 40], [-1, -1, 40]):
+            header = {key: dict(dtype="I16", shape=shape, data_offsets=[0, 80])}
+            with self.assertRaisesRegex(ValueError, "invalid trellis"):
+                packs.count_payload(header, {"routed": 0}, {})
 
     def test_header_accounting_rejects_gaps_and_overlaps(self):
         for start in (0, 2, True):
             header = {"a": dict(data_offsets=[0, 1]), "b": dict(data_offsets=[start, 3])}
             with self.assertRaisesRegex(ValueError, "payload span"):
-                packs.count_payload(header, {"other": 0})
+                packs.count_payload(header, {"other": 0}, {})
 
     def test_exact_parent_rows_and_both_biases(self):
         def rows(n, bad=None):

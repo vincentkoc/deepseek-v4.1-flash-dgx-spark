@@ -65,11 +65,21 @@ alone. It keeps the draft model at 128 experts. The table counts tensor
 payloads, including scales, from all 127 headers. It excludes headers,
 external Engram tables and the separate Plus-Ten projection copy.
 
-| Pack | Routed experts | Draft | Other tensors |
-| --- | ---: | ---: | ---: |
-| Mia | 184.15 GiB | 6.75 GiB | 7.33 GiB |
-| Plus-Ten | 176.41 GiB | 6.75 GiB | 6.02 GiB |
-| REAP | 122.77 GiB | 6.75 GiB | 7.28 GiB |
+| Pack | Routed experts | Draft | Other tensors | Uniform gate/up | Uniform down |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mia | 184.15 GiB | 6.75 GiB | 7.33 GiB | 40/40 | 32/40 |
+| Plus-Ten | 176.41 GiB | 6.75 GiB | 6.02 GiB | 5/40 | 2/40 |
+| REAP | 122.77 GiB | 6.75 GiB | 7.28 GiB | 40/40 | 32/40 |
+
+Why check widths? [ArcFlash’s fixed-width kernels](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L89-L101)
+can skip a per-expert width choice during prefill. The last two columns
+count layers where every routed expert uses the same supported tile
+width. Gate and up must agree at 40 or 48 words. Down needs 48.
+`--headers` reports those counts under `uniform_layers` for EXL3.
+
+A matching shape alone cannot predict speed. The [dispatch check](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L185-L193)
+also requires 384 experts, so changing the model configuration to 256
+leaves REAP on the general kernels.
 
 ### Planned weight storage per Spark
 
