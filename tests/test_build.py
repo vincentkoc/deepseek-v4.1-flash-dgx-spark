@@ -14,6 +14,7 @@ import bundle
 import engine_config
 import nccl_ports
 import node
+import spark
 
 
 def sha(data):
@@ -99,6 +100,22 @@ class BuildTest(unittest.TestCase):
                 self.pack()
             self.assertFalse(self.output.exists())
             self.inputs[i] = before
+
+    def test_planner_patch_is_pinned_separately_from_the_source_tree(self):
+        self.assertIn("planner.patch", spark.FILES)
+        data = (bundle.HERE / "planner.patch").read_bytes()
+        pin = json.loads(bundle.LOCK.read_bytes())["planner_patch_sha256"]
+        self.assertEqual(sha(data), pin)
+        lock = json.loads(self.lock.read_bytes())
+        self.lock.write_text(json.dumps(dict(lock, planner_patch_sha256=pin)))
+        self.inputs.append(("planner.patch", data + b" "))
+        with self.assertRaisesRegex(ValueError, "planner patch mismatch"):
+            self.pack()
+        self.assertFalse(self.output.exists())
+        self.inputs[-1] = ("planner.patch", data)
+        self.pack()
+        with tarfile.open(self.output) as archive:
+            self.assertEqual(archive.extractfile("planner.patch").read(), data)
 
     def test_source_symlinks_refused(self):
         tree = self.root / "tf"

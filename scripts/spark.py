@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from transport import ssh_command
 STATE = HERE.parent / ".spark"
 FILES = """node.py bundle.py engine_config.py sources.py offline.py stage.py release.py
 collective.py check_rank.py pack_tables.py rank_unit.py rank_runtime.py runtime.lock.json
-weights.lock.json nccl_ports.py build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
+weights.lock.json nccl_ports.py planner.patch build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
 
 # Send only named recipe sources over stdin. The remote never receives local
 # settings, controller state, the checkout or a login key.
@@ -96,9 +97,9 @@ def call(host, action, *args):
     return json.loads(subprocess.check_output(remote(host), input=packet(host, action, args)))
 
 
-def client(host, command):
+def client(host, command, *args):
     cmd = ssh_command(host, "/usr/bin/python3", "-I", "-B", "-c", (HERE / "client.py").read_text(),
-                      host, command)
+                      host, command, *args)
     return json.loads(subprocess.check_output(cmd, stdin=subprocess.DEVNULL, timeout=145))
 
 
@@ -276,7 +277,7 @@ def start(hosts, nic):
         raise
 
 
-def status(hosts, bench):
+def status(hosts, bench, repeat=1):
     activation = load("active.json", hosts)
     verified = True
     for i, host in enumerate(hosts):
@@ -302,11 +303,22 @@ def status(hosts, bench):
         print("API", "ready" if health["ready"] else "warming or unavailable")
     if bench:
         require(verified and health["idle"], "need an idle, verified pair")
-        sample = client(hosts[0], "bench")
-        verify_ranks(hosts, activation, after_request=True, benchmark=True)
-        if activation.get("prefill_4k"):
-            sample["workspace_rows"] = 4096
-        print(json.dumps(sample))
+        samples = []
+        for i in range(repeat):
+            args = () if repeat == 1 else (str(i),)
+            sample = client(hosts[0], "bench", *args)
+            require(sample["correct"] is True, "incorrect 32K response")
+            verify_ranks(hosts, activation, after_request=True, benchmark=True)
+            require(client(hosts[0], "health")["idle"], "pair became busy during benchmark")
+            if activation.get("prefill_4k"):
+                sample["workspace_rows"] = 4096
+            samples.append(sample)
+        if repeat == 1:
+            print(json.dumps(samples[0]))
+        else:
+            times = [s["first_text_ms"] for s in samples]
+            print(json.dumps({"samples": samples, "first_text_ms": {
+                "min": min(times), "median": median(times), "max": max(times)}}))
 
 
 def main():
@@ -321,9 +333,13 @@ def main():
                                  description="Start the prepared pair and verify the first reply.")
     launch.add_argument("mode", nargs="?", choices=("status", "restart", "bench"),
                         help="Check both ranks and the API (status), restart an idle pair (restart) "
-                             "or time one uncached 32K lookup (bench).")
+                             "or time uncached 32K lookups (bench).")
+    launch.add_argument("--repeat", type=int, choices=(3, 6),
+                        help="bench only, time three or six distinct 32K lookups and report the median")
     commands.add_parser("stop", prog="./stop.sh", description="Stop an idle pair, leader first.")
     args = parser.parse_args()
+    if args.action == "start" and args.repeat and args.mode != "bench":
+        launch.error("--repeat requires bench")
     path = HERE.parent / "local.toml"
     require(path.is_file(), "copy scripts/local.example.toml to local.toml and set both hosts")
     hosts, nic = settings(path)
@@ -337,7 +353,7 @@ def main():
         elif args.action == "stop":
             stop(hosts)
         elif args.mode in ("status", "bench"):
-            status(hosts, args.mode == "bench")
+            status(hosts, args.mode == "bench", args.repeat or 1)
         else:
             if args.mode == "restart":
                 stop(hosts)

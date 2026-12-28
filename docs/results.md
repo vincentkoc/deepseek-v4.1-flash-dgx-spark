@@ -6,7 +6,7 @@ a 262,144-token pool and local Engram tables. Unless a section says
 otherwise, tests used 2K prefill, full routing and no saved sessions.
 Thinking was off unless a test specifies a reasoning effort.
 
-[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart)
+[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart) · [CPU planning](#cpu-planning-time)
 
 ## New prose
 
@@ -251,9 +251,11 @@ available memory was 8,850 MiB on 4K and 11,861 MiB on the baseline.
 | 37 | 2374 | 32893 | 9 | 12867.141 | 12837.253 | 13006.809 | 11265.069 | 11235.716 | 11392.259 |
 | 47 | 2359 | 32826 | 10 | 12811.959 | 12768.783 | 12926.410 | 11382.327 | 11352.765 | 11495.911 |
 
-The prompts follow [the benchmark](../scripts/client.py). Set both
-the stock label seed and sampling seed to the listed value in place of
-101. The 65K case uses seed 5 and 4,725 boxes. First text and
+To recreate each original request, use
+[`lookup(seed, boxes, paired=False)`](../scripts/client.py)
+with the values above. The 65K case uses seed 5 and 4,725 boxes.
+[`bench --repeat 6`](tuning.md#long-prompts) uses the same six seeds
+with new manifests for the engine comparison. First text and
 total are client times. Prefill is the engine's input processing time.
 
 </details>
@@ -486,3 +488,49 @@ in this single run. The hardware tests used our site launcher. We tested
 the portable controller separately.
 
 [Full run and replay instructions](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/RESULTS.md#recalculate-the-results) · [Original numeric measurements](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/measurements/one-link.json)
+
+## CPU planning time
+
+When preparing a new profile, TensorFold works out which GPU kernels
+each rank will need. Many layers in one program make equivalent calls.
+The [planner patch](../scripts/planner.patch) counts those calls without
+rebuilding the same key. It discards the table after each program.
+
+| Prefill | Pairs | Original | With patch | Time change |
+| --- | ---: | ---: | ---: | ---: |
+| 4K | 6 | 615.72 s | 356.51 s | −42.1% |
+| 2K | 2 | 363.76 s | 226.96 s | −37.6% |
+
+Medians for both ranks running together on an ARM64 Linux container
+with a quota of four CPUs and 3,328 MiB of memory. Every run produced
+byte-identical plan files for each profile and rank. We timed only
+the [enumeration step](../scripts/prepare_aot.sh). GPU compilation,
+loading and serving are outside this measurement. The 2K check has
+only two pairs.
+
+<details>
+<summary>Repeat the CPU comparison</summary>
+
+Use the [pinned sources](../scripts/runtime.lock.json) with Mia’s patches
+applied. Build A before applying the planner patch and B after it. For both
+use Zig 0.17.0 with `zig build dsv41-assets dsv41-engram-pack -Doptimize=ReleaseFast -j2`.
+Choose separate output prefixes. Run [engine_config.render](../scripts/engine_config.py)
+on the bytes of Mia’s `scripts/config.sh`. Set `prefill_4k=True` for 4K
+and `False` for 2K. Export the returned variables.
+Use TensorFold’s `zig/src/families/deepseek_v41/fixtures/aot-sigs.json`
+as the common signature input.
+
+For each letter, run `tf-dsv41-assets aot-needs <signatures.json> <output.json>`
+twice in parallel. Set `TF_TP_RANK` to 0 and 1 with separate output files.
+Time the pair from launch until both exit. Check the two files against the matching rank
+in that profile’s first run. Keep all runs in order.
+
+```text
+4K ABBAABBAABBA (seconds)
+623.888 361.510 352.634 624.927 570.588 341.685 351.373 599.381 609.458 376.588 360.390 621.975
+
+2K ABBA (seconds)
+368.135 225.291 228.636 359.379
+```
+
+</details>

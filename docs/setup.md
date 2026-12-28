@@ -55,6 +55,11 @@ The full prepare also runs an NCCL transfer test. It checks the
 the weights and packs and verifies the per-rank tables. Re-running prepare
 rechecks existing files. Stop the service first.
 
+Fresh builds use a [faster CPU planner](results.md#cpu-planning-time).
+It builds the kernel list once per rank. The build compiles the server
+before applying the patch. Existing profiles reuse their verified archives
+and skip planning. There’s no need to rebuild a working pair.
+
 Keep `local.toml` and the private `.spark/` directory together on the
 controller. The latter tracks the pair and the specific launch it owns.
 Each Spark keeps the model, release archives, generated rank program,

@@ -6,6 +6,9 @@ public metadata, the tensor index and a single shard header over HTTPS.
 It leaves the deployment and weight lock alone. Add `--routers` to
 check the router weight, text bias and vision bias shapes on every
 backbone layer. That reads up to 40 more headers per model.
+With `--headers`, the checker reads every indexed header once. It also
+checks all router shapes. The seven 1214 packs below took about 200 MiB
+in indexes, configs and headers.
 The optional lineage check reads the router rows, biases and two
 sampled experts from Mia and REAP, about 370 MiB total. It keeps the
 samples in memory.
@@ -14,6 +17,7 @@ samples in memory.
 python3 -I -B scripts/inspect_pack.py mia jay plus beast sfx reap native
 python3 -I -B scripts/inspect_pack.py legacy256 legacy272
 python3 -I -B scripts/inspect_pack.py --routers reap
+python3 -I -B scripts/inspect_pack.py --headers mia jay plus beast sfx reap native
 python3 -I -B scripts/inspect_pack.py --lineage reap
 ```
 
@@ -54,6 +58,192 @@ This sample covers two experts. We have yet to load and test this
 checkpoint on the pair. See [our runtime results](results.md) for
 the settings we measured.
 
+### Where pruning saves space
+
+The 256-expert pack saves **61.38 GiB** in routed backbone tensors
+alone. It keeps the draft model at 128 experts. The table counts tensor
+payloads, including scales, from all 306 headers. Values are in GiB.
+The table excludes headers, Engram embeddings and the extra Plus-Ten
+projection copy.
+
+| Pack | Routed experts | Draft | Other tensors | Uniform gate/up | Uniform down |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mia | 184.15 | 6.75 | 7.33 | 40/40 | 32/40 |
+| Jay | 140.68 | 6.75 | 7.10 | 0/40 | 0/40 |
+| Plus-Ten | 176.41 | 6.75 | 6.02 | 5/40 | 2/40 |
+| BeastLlama | 186.68 | 3.58 | 8.78 | 23/40 | 22/40 |
+| sfxnz | 176.56 | 7.39 | 10.07 | 0/40 | 0/40 |
+| REAP | 122.77 | 6.75 | 7.28 | 40/40 | 32/40 |
+| Original | 268.95 | 7.39 | 10.07 | — | — |
+
+In the original and sfxnz packs, `payload_bytes.engram` counts **188.83 GiB**
+of lookup weights and scales across shards 47 and 48. Those shards also
+hold 300.45 MiB of projections and scales, included under **Other tensors**.
+The remaining packs store the lookup tables externally. A zero in
+`engram` means the indexed pack excludes those tables.
+
+For a full pass with six experts per layer, how much data is selected?
+`--headers` sums the six smallest and six largest expert payloads in
+each layer. It adds those bounds across 40 layers and reports them in
+`top_six_bytes`.
+
+| Pack | Minimum (GiB) | Maximum (GiB) |
+| --- | ---: | ---: |
+| Mia | 2.877 | 2.877 |
+| Jay | 1.592 | 4.017 |
+| Plus-Ten | 2.647 | 3.604 |
+| BeastLlama | 2.811 | 3.155 |
+| sfxnz | 1.987 | 3.907 |
+| REAP | 2.877 | 2.877 |
+| Original | 4.202 | 4.202 |
+
+Mia and REAP both select exactly **3,089,574,720 bytes**. Pruning frees
+space for other work while leaving the size of the six selected experts
+unchanged. Jay has a smaller checkpoint but its six-expert total ranges
+from 1.592 to 4.017 GiB. A threshold that uses fewer experts
+changes this calculation. The bounds count stored tensors once and
+exclude shared experts, attention, batching and speculative reuse. Measure
+device traffic and tokens per second separately.
+
+Why check widths? [ArcFlash’s fixed-width kernels](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L89-L101)
+can skip a per-expert width choice during prefill. The last two columns
+count layers where every routed expert uses the same supported tile
+width. Gate and up must agree at 40 or 48 words. Down needs 48.
+`--headers` reports those counts under `uniform_layers` for EXL3.
+
+A matching shape alone cannot predict speed. The [dispatch check](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L185-L193)
+also requires 384 experts, so changing the model configuration to 256
+leaves REAP on the general kernels.
+
+### Planned weight storage per Spark
+
+We ran the [ArcFlash](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/tree/a8d74737df4cdeff7cd7095ec65791cba918db50)
+weight planner on the CPU for both ranks.
+
+| Pack | First check | Path | Planned weights per rank |
+| --- | --- | --- | ---: |
+| Mia | Passed | 384 experts | 99.56 GiB |
+| Jay | Passed | 384 experts | 77.38 GiB |
+| Plus-Ten | Missing layer 1 Engram projection | [Add six projections](#prepare-a-plus-ten-copy-for-arcflash) | 95.31 GiB |
+| BeastLlama | Passed | 384 experts | 99.73 GiB |
+| REAP | 384-expert build rejected the config | Rebuild for 256 backbone experts | 68.75 GiB |
+| sfxnz | Missing EXL3 version | Use the [vLLM recipe](#which-path-to-try) | — |
+| Original | Passed | Weight plan exceeds Spark memory | 143.37 GiB |
+
+The original checkpoint needs more than 128 GiB per rank even with
+Engram embeddings on disk. For that pack, try [ds41-fast’s expert
+offload](tuning.md#other-engines-on-two-sparks). The sfxnz config
+omits `quantization_config.version`, which [this TensorFold reader
+requires](https://github.com/ashhart/TensorFold/blob/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e/zig/src/families/deepseek_v41/checkpoint_metadata.zig#L5-L14).
+Use the loader that matches the pack.
+
+We checked index ownership with TensorFold’s [shard reader](https://github.com/ashhart/TensorFold/blob/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e/zig/src/families/deepseek_v41/pack.zig)
+and passed all 40 backbone and three draft layers to
+[`plan.build`](https://github.com/ashhart/TensorFold/blob/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e/zig/src/families/deepseek_v41/plan.zig)
+with `world=2`, `top=true`, `dspark=true` and `float_linear=true`.
+The build includes [ArcFlash’s name mapping](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0164-mia-0002-exl3-v2-markov-and-ape.patch)
+for the two draft head layouts. The Plus-Ten run used the expected
+header for the six added tensors. Both ranks reported zero unclaimed
+tensors in each successful plan. `Plan.bytes()` counts the weights.
+Budget separately for the KV pool, kernels and workspace. A header
+check cannot verify tensor values or GPU execution.
+
+### Make a REAP copy from Mia
+
+Already have both packs? Compare the 41 pairs of weight shards offline.
+
+```sh
+python3 -I -B scripts/reap.py --compare "$MIA_DIR" "$REAP_DIR"
+```
+
+Point it at the directories containing the shards. It checks both
+sets of pinned hashes and compares the projected bytes in memory.
+Expect about 472 GiB of reads, including a second pass over the Mia
+tensors that REAP keeps. It skips support files and writes no weights.
+
+If you already have the pinned Mia files, [rebuild kryat’s 256-expert pack](../scripts/reap.py)
+in a new directory. Allow **138 GiB of free space**. The script requests
+about **122 MiB** of file data from Hugging Face, plus catalog and HTTP
+overhead. It reuses local experts, the draft and five support files.
+
+```sh
+python3 -I -B scripts/reap.py "$MIA_DIR" "$WORK/reap"
+```
+
+Use absolute paths and private directories you own. The input stays
+unchanged. The script reads the target headers, index, config and
+router rows before writing weights. It matches each row and both
+biases to a unique original slot. For each output tensor, it then
+copies the corresponding bytes in the order the new header specifies.
+
+We checked the source offsets for all 131,017 target tensors and tested
+the copy on synthetic weights. Full data verification on the Sparks
+is pending. The script publishes `$WORK/reap/model` only after all 41
+shards and seven support files match the pinned hashes. It uses
+[kryat’s selection](https://huggingface.co/kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw/tree/3c36b03fb951ac360c862c2aeeb808341bc3e94e).
+It does not calibrate a new selection. Keep the packed Engram tables
+separate and rebuild the engine for 256 experts.
+
+### Build for REAP or test fixed widths
+
+The stock ArcFlash build expects 384 experts. For the 256-expert
+REAP pack, change only the backbone count. Keep the 128-expert draft.
+
+An optional second change extends [ArcFlash’s fixed-width prefill](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0262-dsv41-gm-fixed.patch#L70)
+to all 40 backbone layers. The original table stops at 20 and both
+width checks require 384 experts. With `--fixed-widths`, the planner
+can also select a specialized kernel for a uniform group of 256.
+Mixed widths still use the general kernel.
+
+<details>
+<summary>Generate a patch and compare the CPU plans</summary>
+
+Use fresh, disposable source trees. Set `ARC` to the absolute path of
+[ArcFlash a8d7473](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/tree/a8d74737df4cdeff7cd7095ec65791cba918db50)
+and `TF` to [TensorFold 1ce28b9](https://github.com/ashhart/TensorFold/tree/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e).
+Run from this recipe. `WORK` is an empty scratch directory.
+
+```sh
+set -eu
+export LC_ALL=C
+for p in "$ARC"/zig/patches-upstream/*.patch; do
+  git -C "$TF" apply --check "$p"
+  git -C "$TF" apply "$p"
+done
+python3 -I -B scripts/arc_widths.py "$TF" --experts 256 > "$WORK/0900-widths.patch"
+git -C "$TF" apply --check "$WORK/0900-widths.patch"
+```
+
+[The generator](../scripts/arc_widths.py) checks the three input files
+and the resulting edits. For the experiment, add `--fixed-widths` to
+the Python command. Use `--experts 384 --fixed-widths` for Mia.
+For stock Mia, skip the extra patch.
+
+Place the generated patch last in the disposable ArcFlash tree’s
+`zig/patches-upstream/` before [building the engine](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/Dockerfile#L113-L122).
+Rebuild the matching assets. Keep both ranks on the same build.
+Preserve upstream notices and record the changes if distributing it.
+
+We compared the CPU planner with `TF_DSV41_GM_FIXED` off and on
+for each build. The table counts specialized calls per rank in a
+4,096-row FP8 v2 prefill plan. Both ranks agreed.
+
+| Pack | Original width checks | Extended checks |
+| --- | ---: | ---: |
+| Mia, 384 experts | 38 | 72 |
+| Jay, 384 experts | 0 | 0 |
+| BeastLlama, 384 experts | 36 | 45 |
+| REAP, 256 experts | 0 | 72 |
+
+At 1,024 rows the counts matched the table. At 512 they were all zero.
+Skip the width patch on Jay. All 40 layers mix widths, so no calls
+changed. Where the flag had an effect, only kernel names changed in
+the serialized plans.
+The runtime can fall back to general kernels. Measure actual prefill
+time and check answers before choosing a build.
+
+</details>
+
 ### Check the Engram projections
 
 The tables and their `wkv` projections are separate. Read the
@@ -67,11 +257,31 @@ The tables and their `wkv` projections are separate. Read the
   The [ArcFlash Turbo report](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v150-plusten-turbo-4m-p5-tp2/result.json)
   lists Mia’s two FP16 projections. Its metadata omits
   the Plus-Ten revision. The table pins the stock pack we inspected.
-- `beast` uses packed projections with an integer trellis. Check the
+- `jay` and `beast` use packed projections with an integer trellis. Check the
   [ArcFlash settings](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
   before enabling `ENGRAM_X8`. That path expects Mia’s float matrices.
 
-These checks never rewrite a checkpoint or change the launcher's inputs.
+### Prepare a Plus-Ten copy for ArcFlash
+
+Skip this step for the default Mia launch. [ArcFlash Turbo](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/AGENTS.md#plus-ten-weights)
+needs six tensors absent from the pinned Plus-Ten index. For each of
+layers 1 and 14, take `k_weight` and `q_weight` in BF16 and `wkv.weight`
+in FP16 from Mia. The separate Engram tables still have to be packed.
+
+Run [the copy tool](../scripts/plus.py) on the machine holding both
+pinned checkpoints. Allow **191 GiB extra**. Use private directories
+(mode 700) and regular files (mode 600) you own, without links. The
+output directory must be new and outside both inputs.
+
+```sh
+python3 -I -B scripts/plus.py "$MIA_DIR" "$PLUS_DIR" "$WORK/plus-trial"
+```
+
+The tool checks the Mia index and both source shards, copies Plus-Ten
+and checks all 51 files. It adds one shard, reads it back and updates
+only the copy's index. Keep the printed SHA-256 values for the new
+shard and index. Use `$WORK/plus-trial/model` as ArcFlash's `MODEL_DIR`
+on success. The normal launcher keeps using Mia.
 
 ## Which path to try
 

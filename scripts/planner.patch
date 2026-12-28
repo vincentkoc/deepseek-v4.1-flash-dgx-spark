@@ -1,0 +1,204 @@
+--- a/zig/src/families/deepseek_v41/aot_needs.zig
++++ b/zig/src/families/deepseek_v41/aot_needs.zig
+@@ -21,6 +21,66 @@
+
+ pub const Error = error{ NoKernel, AmbiguousKernel, UnknownParam, UnsupportedArg };
+
++// This recipe adds per-program call reuse to TensorFold's CPU planner.
++// Calls borrow names and arguments from one emitted program. Discard the table
++// before resetting its arena. Key indices stay valid as the ordered map grows.
++pub const ProgramMemo = struct {
++    calls_by_slot: [256]?*const calls.Call = @splat(null),
++    indices: [256]usize = undefined,
++
++    fn same(a: *const calls.Call, b: *const calls.Call) bool {
++        if (!std.mem.eql(u8, a.name, b.name) or a.args.len != b.args.len) return false;
++        for (a.args, b.args) |x, y| {
++            if (!std.mem.eql(u8, x.name, y.name) or std.meta.activeTag(x.arg) != std.meta.activeTag(y.arg)) return false;
++            // reduce reads only type and 16-byte alignment for pointers. Compare
++            // every scalar exactly, including the bit pattern of fp64 constants.
++            const equal = switch (x.arg) {
++                .t => |v| samePointer(v, y.arg.t),
++                .opaque_table => |v| samePointer(v, y.arg.opaque_table),
++                .b => |v| v == y.arg.b,
++                .i => |v| v == y.arg.i,
++                .f => |v| @as(u64, @bitCast(v)) == @as(u64, @bitCast(y.arg.f)),
++                .none => true,
++                .list => false,
++            };
++            if (!equal) return false;
++        }
++        return true;
++    }
++
++    fn samePointer(a: calls.Tensor, b: calls.Tensor) bool {
++        return a.dt == b.dt and (@mod(a.offset, 16) == 0) == (@mod(b.offset, 16) == 0);
++    }
++
++    pub fn record(m: *ProgramMemo, n: *Needs, scratch: std.mem.Allocator, c: *const calls.Call) !usize {
++        // One GEMM name covers many interleaved matrix shapes. Spread scalar
++        // dimensions across slots. Collisions always take the full equality check.
++        var h = std.hash.Wyhash.hash(0, c.name);
++        for (c.args) |x| switch (x.arg) {
++            .i => |v| h = (h ^ @as(u64, @bitCast(v))) *% 0x9e3779b97f4a7c15,
++            else => {},
++        };
++        const slot: u8 = @truncate(h >> 56);
++        if (m.calls_by_slot[slot]) |old| {
++            if (same(old, c)) {
++                const index = m.indices[slot];
++                n.keys.values()[index] += 1;
++                return index;
++            }
++        }
++        const key = try n.reduce(scratch, c);
++        const got = try n.keys.getOrPut(n.gpa, key);
++        if (!got.found_existing) {
++            got.key_ptr.* = try n.gpa.dupe(u8, key);
++            got.value_ptr.* = 0;
++        }
++        got.value_ptr.* += 1;
++        m.calls_by_slot[slot] = c;
++        m.indices[slot] = got.index;
++        return got.index;
++    }
++};
++
+ /// The variants seen so far: key (JSON) -> launches.
+ pub const Needs = struct {
+     gpa: std.mem.Allocator,
+@@ -38,15 +98,10 @@
+         var arena = std.heap.ArenaAllocator.init(n.gpa);
+         defer arena.deinit();
+         var ids: std.ArrayList(u64) = .empty;
++        var memo: ProgramMemo = .{};
+         for (cs) |*c| if (c.triton) {
+-            const key = try n.reduce(arena.allocator(), c);
+-            const got = try n.keys.getOrPut(n.gpa, key);
+-            if (!got.found_existing) {
+-                got.key_ptr.* = try n.gpa.dupe(u8, key);
+-                got.value_ptr.* = 0;
+-            }
+-            got.value_ptr.* += 1;
+-            try ids.append(arena.allocator(), got.index);
++            const index = try memo.record(n, arena.allocator(), c);
++            try ids.append(arena.allocator(), index);
+         };
+         n.programs += 1;
+         std.mem.sort(u64, ids.items, {}, std.sort.asc(u64));
+@@ -626,6 +681,54 @@
+     try log.flush();
+ }
+
++test "program memo checks every input to the variant key" {
++    const t: calls.Tensor = .{ .role = .empty, .dt = .bf16, .shape = &.{}, .stride = &.{} };
++    const args = [_]calls.Named{
++        .{ .name = "ptr", .arg = .{ .t = t } },
++        .{ .name = "n", .arg = .{ .i = 1 } },
++        .{ .name = "scale", .arg = .{ .f = 0.0 } },
++        .{ .name = "enabled", .arg = .{ .b = false } },
++        .{ .name = "table", .arg = .{ .opaque_table = t } },
++        .{ .name = "optional", .arg = .none },
++    };
++    var changed = args;
++    const a: calls.Call = .{ .name = "x", .triton = true, .args = &args };
++    var b = a;
++    b.args = &changed;
++    changed[0].arg.t.offset = 128;
++    changed[0].arg.t.role = .{ .weight = "other" };
++    try std.testing.expect(ProgramMemo.same(&a, &b));
++    changed[0].arg.t.offset = 12;
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[0].arg.t.dt = .f16;
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[1].arg.i = 2;
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[2].arg.f = -0.0;
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[3].arg.b = true;
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[4].arg.opaque_table.offset = -1;
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[5].arg = .{ .i = 0 };
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    changed[0].name = "alt";
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    changed = args;
++    b.args = changed[0..5];
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++    b.args = &changed;
++    b.name = "different";
++    try std.testing.expect(!ProgramMemo.same(&a, &b));
++}
++
+ test {
+     _ = @import("aot_needs_test.zig");
+     _ = @import("aot_sweep.zig");
+--- a/zig/src/families/deepseek_v41/aot_sweep.zig
++++ b/zig/src/families/deepseek_v41/aot_sweep.zig
+@@ -50,14 +50,10 @@
+             _ = pa.reset(.retain_capacity);
+             _ = ra.reset(.retain_capacity);
+             const prog = try block_prefill.emitPrefill(pa.allocator(), cfg, w, o, layers, rows, s0, true);
++            // This recipe reuses repeated layer calls until the program arena resets.
++            var memo: aot_needs.ProgramMemo = .{};
+             for (prog) |*c| if (c.triton) {
+-                const key = try n.reduce(ra.allocator(), c);
+-                const got = try n.keys.getOrPut(n.gpa, key);
+-                if (!got.found_existing) {
+-                    got.key_ptr.* = try n.gpa.dupe(u8, key);
+-                    got.value_ptr.* = 0;
+-                }
+-                got.value_ptr.* += 1;
++                _ = try memo.record(n, ra.allocator(), c);
+             };
+             n.programs += 1;
+         }
+@@ -79,12 +75,12 @@
+         err: ?anyerror = null,
+
+         fn run(job: *@This()) void {
+-            const view: aot_needs.Needs = .{ .gpa = std.heap.page_allocator, .sigs = job.sigs };
++            var view: aot_needs.Needs = .{ .gpa = job.keys_arena.allocator(), .sigs = job.sigs };
++            defer job.keys = view.keys;
+             var pa = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+             defer pa.deinit();
+             var ra = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+             defer ra.deinit();
+-            const ka = job.keys_arena.allocator();
+             var rows: i64 = job.lo;
+             while (rows <= job.hi) : (rows += 1) {
+                 _ = pa.reset(.retain_capacity);
+@@ -93,23 +89,12 @@
+                     job.err = e;
+                     return;
+                 };
++                var memo: aot_needs.ProgramMemo = .{};
+                 for (prog) |*c| if (c.triton) {
+-                    const key = view.reduce(ra.allocator(), c) catch |e| {
++                    _ = memo.record(&view, ra.allocator(), c) catch |e| {
+                         job.err = e;
+                         return;
+                     };
+-                    const got = job.keys.getOrPut(ka, key) catch |e| {
+-                        job.err = e;
+-                        return;
+-                    };
+-                    if (!got.found_existing) {
+-                        got.key_ptr.* = ka.dupe(u8, key) catch |e| {
+-                            job.err = e;
+-                            return;
+-                        };
+-                        got.value_ptr.* = 0;
+-                    }
+-                    got.value_ptr.* += 1;
+                 };
+                 job.programs += 1;
+             }

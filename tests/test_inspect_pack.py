@@ -86,6 +86,116 @@ class TestPacks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "header budget"):
                 probe(catalog, build.return_value)
 
+    def test_all_headers_count_routed_draft_and_other_bytes(self):
+        weights, parts, catalog = {}, {}, []
+        for i in range(2):
+            filename = f"model-L0{i}.safetensors"
+            # Split layers across files and put the last span first in the header.
+            header = {}
+            pos = 0
+            for layer in range(i, 40, 2):
+                for field, shape in (("weight", [7, 5120]), ("bias", [7]), ("bias_vl", [7])):
+                    header[f"layers.{layer}.ffn.gate.{field}"] = dict(data_offsets=[pos, pos + 1], shape=shape)
+                    pos += 1
+                for slot in range(7):
+                    for field, size in (("weight", slot + 1), ("scale", 1)):
+                        name = f"layers.{layer}.ffn.experts.{slot}.w1.{field}"
+                        header[name] = dict(data_offsets=[pos, pos + size])
+                        pos += size
+            header = {f"mtp.{i}.ffn.experts.0.w1.weight": dict(data_offsets=[pos, pos + 3]), **header}
+            weights.update(dict.fromkeys(header, filename))
+            blob = json.dumps(header).encode()
+            parts[filename] = len(blob).to_bytes(8, "little") + blob
+            catalog.append(dict(rfilename=filename, size=8 + len(blob) + pos + 3))
+        parts[packs.INDEX] = json.dumps(dict(weight_map=weights)).encode()
+        parts["config.json"] = b"{}"
+        catalog.extend(dict(rfilename=p, size=len(parts[p])) for p in (packs.INDEX, "config.json"))
+
+        def read(client, url, buf, size, start, end, cancel):
+            data = parts[url.split("/")[-1]]
+            self.assertLessEqual(end, len(data))
+            buf.write(data[start:end])
+
+        result = dict(experts=7, backbone="native", missing=[])
+        with patch.object(packs, "read_range", side_effect=read), patch.object(packs, "build_opener") as build, \
+                patch.object(packs, "inspect", return_value=result):
+            def run():
+                meta = dict(sha=packs.PACKS["mia"][1], siblings=catalog)
+                response = io.BytesIO(json.dumps(meta).encode())
+                response.status = 200
+                build.return_value.open.return_value = response
+                return packs.probe("mia", set(), headers=True)
+
+            report = run()
+            self.assertEqual((report["routers"], report["headers"]), (40, 2))
+            self.assertEqual(report["payload_bytes"], dict(routed=1_400, draft=6, engram=0, other=120))
+            self.assertEqual(report["top_six_bytes"], {"min": 1_080, "max": 1_320})
+            self.assertNotIn("uniform_layers", report)
+            result["missing"] = ["shard"]
+            with self.assertRaisesRegex(ValueError, "complete index"):
+                run()
+
+    def test_engram_counts_only_lookup_weights_and_scales(self):
+        totals = dict(engram=0, draft=0, other=0)
+        header = {
+            "layers.1.engram.embed.weight": dict(data_offsets=[0, 32]),
+            "layers.1.engram.embed.scale": dict(data_offsets=[32, 33]),
+            "layers.1.engram.q_weight": dict(data_offsets=[33, 35]),
+            "layers.14.engram.embed.weight": dict(data_offsets=[35, 99]),
+            "layers.14.engram.embed.scale": dict(data_offsets=[99, 101]),
+            "layers.14.engram.wkv.weight": dict(data_offsets=[101, 111]),
+            "layers.14.engram.wkv.scale": dict(data_offsets=[111, 113]),
+            "mtp.0.embed.weight": dict(data_offsets=[113, 116]),
+        }
+        packs.count_payload(header, totals, {}, {})
+        self.assertEqual(totals, dict(engram=99, draft=3, other=14))
+
+    def test_top_six_checks_each_layer(self):
+        sizes = {(layer, slot): 11 for layer in range(40) for slot in range(8)}
+        self.assertEqual(packs.top_six_bytes(sizes, 8), {"min": 2_640, "max": 2_640})
+        sizes[0, 0] = 0
+        with self.assertRaisesRegex(ValueError, "empty expert"):
+            packs.top_six_bytes(sizes, 8)
+        del sizes[0, 0]
+        with self.assertRaisesRegex(ValueError, "missing routed"):
+            packs.top_six_bytes(sizes, 8)
+
+    def test_widths_follow_all_shards_and_exclude_mtp(self):
+        widths = {}
+        for expert in (0, 1):
+            header = {"mtp.0.ffn.experts.0.w1.trellis": dict(data_offsets=[0, 6])}
+            cursor = 6
+            for layer in range(40):
+                for w in (1, 2, 3):
+                    words = 40 if w != 2 and layer < 8 else 48
+                    if expert == 1 and (layer, w) in ((1, 3), (12, 2)):
+                        words = 32
+                    name = f"layers.{layer}.ffn.experts.{expert}.w{w}.trellis"
+                    header[name] = dict(shape=[1, 1, words], dtype="I16",
+                                        data_offsets=[cursor, cursor + words * 2])
+                    cursor += words * 2
+            packs.count_payload(header, {"draft": 0, "routed": 0}, widths, {})
+        self.assertEqual(packs.uniform_layers(widths, 2),
+                         {"gate_up_40": 7, "gate_up_48": 32, "down_48": 39})
+        with self.assertRaisesRegex(ValueError, "missing expert"):
+            packs.uniform_layers(widths, 3)
+        del widths[39]
+        with self.assertRaisesRegex(ValueError, "missing trellis"):
+            packs.uniform_layers(widths, 2)
+
+    def test_trellis_byte_count_and_shape_must_match(self):
+        key = "layers.0.ffn.experts.0.w2.trellis"
+        for shape in ([1, 1, 48], [1, 40], [True, 1, 40], [-1, -1, 40]):
+            header = {key: dict(dtype="I16", shape=shape, data_offsets=[0, 80])}
+            with self.assertRaisesRegex(ValueError, "invalid trellis"):
+                packs.count_payload(header, {"routed": 0}, {}, {})
+
+    def test_header_accounting_rejects_gaps_and_overlaps(self):
+        for start in (0, 2, True):
+            header = {"a": dict(data_offsets=[0, 1]), "b": dict(data_offsets=[start, 3])}
+            with self.assertRaisesRegex(ValueError, "payload span"):
+                packs.count_payload(header, {"other": 0}, {}, {})
+
     def test_exact_parent_rows_and_both_biases(self):
         def rows(n, bad=None):
             spec = {}

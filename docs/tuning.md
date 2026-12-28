@@ -28,9 +28,69 @@ A short startup request can leave the 4K workspace pending. The
 benchmark checks that both GPUs allocated it and reports `workspace_rows`
 when both succeed.
 
-If either falls back, stop the pair and run `./prepare.sh` without the
-flag, then `./start.sh`. Keep the original files for this switch.
+For a comparison, warm up with `./start.sh bench` and then run
+`./start.sh bench --repeat 6` on each configuration. This uses six
+different 32K manifests in a fixed order. Use `--repeat 3` for a quick
+check on the first three. The final JSON includes every sample and the
+minimum, median and maximum time to first text in milliseconds. A wrong
+answer, cache hit, busy pair or failed rank check cancels the series.
+Compare the same seeds on an idle pair. This measures retrieval latency.
+
+<details>
+<summary>Use the same six prompts with another engine</summary>
+
+Set `WORK` to an empty directory, then run this offline. Each line
+contains a streaming Chat Completions `request` and its `expected` answer.
+
+```sh
+python3 -I -B scripts/client.py --export-lookups > "$WORK/lookups.jsonl"
+```
+
+Send just `request` to the other server, one at a time, in file order.
+For ds41-fast, remove the TensorFold-only `draft` field. Start timing
+before each request and stop at the first nonempty text delta. Read to
+the end. Require the exact seal after trimming whitespace, a normal
+stop, 32,768–32,896 input tokens, zero cached tokens and no reasoning
+tokens. Check both ranks separately.
+
+</details>
+
+If either rank falls back, stop the pair and run `./prepare.sh` without
+the flag, then `./start.sh`. Keep the original files for this switch.
 A new profile has its own cache. The first launch can take several minutes.
+
+<details>
+<summary>Compare retrieval, edits and prose on the same inputs</summary>
+
+[Export the full set of streaming prompts](../scripts/prompts.py) without
+contacting a server. Use an empty `WORK` directory. The ds41-fast version
+omits `draft`. The two files otherwise contain the same requests and answers.
+
+```sh
+python3 -I -B scripts/prompts.py > "$WORK/tensorfold.jsonl"
+python3 -I -B scripts/prompts.py --native > "$WORK/ds41-fast.jsonl"
+```
+
+Read in file order. Each line is a group. Send only the bodies in
+`requests` to `/v1/chat/completions`. Start both requests in a `dual`
+group together and finish the group before starting the next one.
+
+- Exclude `warmup` and `workspace`. Confirm the workspace on both ranks.
+- On `measure`, compare the same seeds across two blocks of three.
+  Track time to first text at 8K and 32K. Check input length within
+  16 tokens of `prompt_tokens`. Reject cache hits and reasoning tokens.
+- For `prose` and `dual`, require 256 output tokens per stream and
+  overlapping text in the two-client case. Divide total output tokens
+  minus one per stream by seconds from earliest first to latest last text.
+- Check exact answers for edits, lookups and the twelve `holdout` tasks.
+  Trim surrounding whitespace on seals. Elsewhere allow one final newline.
+  Treat generated code as text. The last two `long` examples test
+  retrieval at 65,558 and 122,922 tokens.
+
+This gives 60 requests in 52 groups. The exporter leaves timing, server
+health and tool checks to the caller.
+
+</details>
 
 ## Two questions about one document
 
@@ -118,6 +178,59 @@ PY
 
 </details>
 
+## KV memory per Spark
+
+**Keep FP8 replicated for two 128K slots.** At our 262,144-token pool
+size, splitting the compressed rows across both GPUs saves only
+182 MiB per Spark. Each rank [sends selected rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/kv/split.zig)
+to its peer. Measure that cost before enabling the split. With a
+1,048,576-token pool the saving grows to about 730 MiB per Spark.
+
+<details>
+<summary>Check the pool size before increasing context</summary>
+
+We ran TensorFold’s [layout code](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/kv/layout.zig#L99-L123)
+and [pool accounting](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/sessions/pool.zig#L403-L421)
+on ARM64 with Zig 0.17.0. We checked both ranks with the upstream
+and ArcFlash sources. The table shows MiB of KV tensors **per rank**,
+including the extra pages for null and discarded writes. Allow separate
+space for weights, workspace, allocator overhead and the OS.
+
+| Compressed rows | Bytes/token | 262,144 tokens | 1,048,576 tokens | 4,194,304 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| FP8 replicated | 1,790 | 447.94 | 1,790.44 | 7,160.44 |
+| FP8 split | 1,060 | 265.79 | 1,060.79 | 4,240.79 |
+| FP4 replicated | 1,290 | 322.81 | 1,290.31 | 5,160.31 |
+| FP4 split | 810 | 203.05 | 810.55 | 3,240.55 |
+
+For 1214, layers 2, 8 and 14 store a row every two tokens. Layer 20
+stores one per token. Multiply that total of 2.5 by the compressed
+row size (584 or 384 bytes) plus the 132-byte index row. Splitting
+halves only the compressed part. Bytes/token excludes the extra pages.
+
+The [CUDA path](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/cuda_kv.zig#L190-L204)
+uses FP8 by default. FP4 here is a sizing calculation. We haven't served
+FP4 KV or tested million-token requests on this pair.
+
+From the [pinned TensorFold checkout](../scripts/runtime.lock.json),
+run the layout assertions without loading the model.
+
+```sh
+zig test -O ReleaseSafe --dep sessions \
+  -Mroot=zig/src/families/deepseek_v41/kv/layout.zig \
+  -Msessions=zig/src/sessions/pool.zig
+```
+
+</details>
+
+[Mia’s optional display memory](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/README.md#L204)
+uses [spark-attic](https://github.com/bertholomus/spark-attic/blob/47c6d47aab3c59ad832ba3add5f8aafd51ed4d49/README.md#L29-L52) on supported headless systems.
+Our [launcher](../scripts/engine_config.py) disables it. A driver setting
+alone won’t put the pool there. Check driver support and, if installed,
+run `atticd --probe-display` to see whether a display is active.
+Stop the borrowing engine before reconnecting a monitor. Moving our
+entire pool would save at most 448 MiB per rank.
+
 ## Repeated turns
 
 Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)
@@ -128,6 +241,24 @@ chats competed for two slots. TensorFold restored all six follow-ups
 from disk. At least one reply changed. [Snapshots](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_snapshot.zig)
 can retain prompt data. Use synthetic conversations to test them.
 They do not raise the active context limit.
+
+<details>
+<summary>Locate the first reply that changes after an NVMe restore</summary>
+
+Keep the fresh run’s `replies.jsonl` private. Use identical references,
+seeds, turn counts and reply lengths. On the leader, set
+`TF_DSV41_SESSION_SLOTS_FRESH="$fresh/replies.jsonl"` for the disk run,
+where `fresh` is the original output directory.
+The [session CLI](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig#L85-L141)
+compares prompt lengths and reply tokens by chat and turn. It reports
+mismatches and exits nonzero. Start with the first difference in each
+chat, since later prompts include earlier replies.
+
+Check `hits_disk` and `hits_ram` in `stats.json`. Leave
+`TF_DSV41_SESSION_SLOTS_TIERS` unset for a disk-only test. Setting it
+to `1` requires hits on both tiers.
+
+</details>
 
 ## Expert routing
 
@@ -145,13 +276,16 @@ quality tests. We used the original expert set in every run.
 
 ## Other engines on two Sparks
 
-For a first comparison, keep Mia’s weights and full routing. Try
-[ArcFlash Quality](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/c4135f8086f42e7cf541e05848d87a01aa18484a/scripts/config.sh)
-with snapshots off. Match the current pool, slots and prefill batch
-before testing a larger workspace. For original
-weights, follow [ds41-fast TP=2](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) and log cold expert
-reads alongside time to first text. Check the [projection formats](checkpoints.md#check-the-engram-projections)
-before switching packs.
+Start with Mia’s weights and full routing in [ArcFlash Quality](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/scripts/config.sh).
+Match the slots, context and prefill batch. Leave sessions off and
+use a fresh prompt for every timing. Change one profile at a time.
+
+| Trial | Check before timing |
+| --- | --- |
+| Quality 4K → 8K | Same Mia weights. Verify the workspace size on both ranks. |
+| [Plus-Ten + Turbo](checkpoints.md#prepare-a-plus-ten-copy-for-arcflash) | Check both Engram projections. This trial changes the weights and sets the decode expert threshold to 0.85. |
+| [REAP](checkpoints.md#build-for-reap-or-test-fixed-widths) | Use the 256-expert model and a matching engine and kernel build. The draft still uses 128. |
+| [ds41-fast](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) | Pack the original checkpoint for two ranks. Check local disk reads separately for experts and Engram. |
 
 <details>
 <summary>Match our request limits in ArcFlash</summary>
@@ -169,8 +303,75 @@ PF_4K=1 PF_8K=0
 For the second run, change the last line to `PF_4K=0 PF_8K=1`.
 We checked the generated settings offline. The two configurations request
 4,096 and 8,064 rows. The 8K preset also enables Engram workspace reuse.
-Compare them as profiles. Verify both ranks allocate the requested rows,
-stay above the memory floor and return the expected answers before timing.
+The leader’s `serve knobs` line shows the requested size. Send an
+uncached prompt longer than 8,064 tokens and check both rank logs for
+`prefill 4K` or `prefill 8K` followed by the workspace allocation.
+Discard the run if either rank falls back to smaller segments.
+
+If testing bulk RoCE, look for `tp roce bulk: active` on the leader.
+ArcFlash’s [bulk probe](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0011-fabric-tp-wire-opt-in-dual-HCA-BulkChannel-for-large.patch#L817-L841)
+can leave large gathers on NCCL even when the main RoCE link is up.
+This message confirms the probe. Use traffic counters to measure bytes.
+
+</details>
+
+<details>
+<summary>Check a native ds41-fast pack and measure cold reads</summary>
+
+Use [the TP2 packer](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md#pack-the-model) in a separate
+checkout. Point `MODEL` at the [original 1214 checkpoint](checkpoints.md#what-the-files-contain)
+with all 48 shards. The dry run reads headers without writing a pack.
+
+```sh
+python3 pack/pack_model_1214.py --model-dir "$MODEL" --world-size 2 \
+  --all-ranks --dry-run
+```
+
+On the original 1214 headers, `shards_touched` is **48** and
+`tensors_packable` is **3,921**. Shards 47 and 48 contain projections
+as well as the four embedding tensors the packer leaves external.
+With `split_experts_bin` enabled, `experts_bin_est` reports 15,360
+experts and 138,979,311,616 bytes per rank for the compact expert file.
+
+Check the tokenizer before packing hundreds of GB. With the
+[exporter’s Python dependencies](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/pack/export_engram_hash_1214.py)
+installed, run this in the ds41-fast checkout.
+
+```sh
+(
+  set -eu
+  check=$(mktemp -d)
+  trap 'rm -f "$check/host" "$check/engram_hash_meta_1214.bin" && rmdir "$check"' EXIT
+  c++ -std=c++17 -O2 -I include -I kernels tests/test_engram_exact_host.cpp -o "$check/host"
+  python3 pack/export_engram_hash_1214.py --tokenizer "$MODEL/tokenizer.json" \
+    --out-dir "$check" --self-test --host-test "$check/host"
+  (cd "$check" && echo 'f599529a0e72e25c66644add5b3d7966600246d3c90e3fd2b6f061fc3183dbd7  engram_hash_meta_1214.bin' | sha256sum -c -)
+)
+```
+
+On ARM64 CPU we matched all 48 row IDs in each of 40 cases against the
+Python reference. We also compared all 129,280 token mappings and both
+layers’ hash parameters with ArcFlash for Mia, Plus-Ten and REAP. They
+agree. The file formats differ, so use each engine’s own exporter.
+[Build the 256-expert binary](checkpoints.md#build-for-reap-or-test-fixed-widths)
+before running the map generator on REAP. The 384-expert build rejects it.
+
+Follow the packer guide to build both ranks. Keep the compact expert
+files, run the auxiliary exporter with `--split-engram --cert-int8`,
+then create the tokenizer hash table in the pack directory. Each rank
+needs its five data files and the five shared files listed in the guide.
+
+For uncached prompts, set `DS41_PREFIX_PARK=0`, `DS41_PREFIX_INFLIGHT_SHARE=0`
+and `DS41_NVME_KV=0` on both ranks. Enable
+[`DS41_TP2_PROFILE_NVME=1`](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tuning.md) for diagnostics.
+Check both logs for `NVMe offload ready`, `o_direct=1` and both
+Engram layers with `uring=1`. The [drive counters](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp)
+report cumulative `cold_exp`, `cold_mib` and `nvme_wait_ms`. Separate the
+prefill and decode totals. The decode proxy logs every 4,000 internal
+requests. Its `reqs` counts neither API requests nor output tokens.
+Keep both logs through a clean shutdown. This version prints its
+[prefill summary](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429)
+when it releases the cold expert banks. A missing summary is inconclusive.
 
 </details>
 
@@ -250,12 +451,14 @@ PY
 
 Nine of ten low-effort runs report two RDMA rails. Ocean’s 12 leaves
 the rail count unspecified. Our pair uses one at MTU 1500.
-The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/tp2.md) maps two RDMA devices to
-one physical port. Check which devices carry traffic on both ends before
-buying another cable. Compare payload rate and end-to-end latency
-separately. Changing the network can interrupt serving.
+The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) maps two RDMA devices to
+one physical port. With a single `--verbs` entry, ds41-fast
+[uses that device twice](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/04_net_helpers.cuh#L45-L74).
+Check the two device names in each rank’s mesh log. Two copies of
+one name mean one HCA. Check port traffic on both ends before
+buying another cable. Changing the network can interrupt serving.
 
-[The switchless ring](https://github.com/knapcio/ds41-fast/blob/99d4f8d4084ae444ba27bc0db1cffb5ef5d97197/docs/switchless-ring.md) relays traffic
+[The switchless ring](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/switchless-ring.md) relays traffic
 between opposite ranks on four machines. Keep two ranks directly connected.
 [artik777’s experiments](https://github.com/artik777/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/blob/083215f4fc862b3e8a467eabd38003b208002436/docs/EXPERIMENTS.md) show why buffer
 sizing needs a local sweep. On that ring, 16 MiB buffers made cold 128K

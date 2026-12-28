@@ -4,6 +4,7 @@ from functools import partial
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -128,7 +129,72 @@ def expert(fetch, path, base, header, layer, slot):
     return tensors
 
 
-def probe(name, known, routers=False, rows=None):
+def count_payload(header, totals, widths, by_expert):
+    """Count stored bytes including quantization scales, without fetching tensor data."""
+    cursor = 0
+    for name, tensor in sorted(header.items(), key=lambda pair: pair[1]["data_offsets"]):
+        start, end = tensor["data_offsets"]
+        require(type(start) is int and type(end) is int and start == cursor <= end, "invalid payload span")
+        if name.startswith("layers.") and ".ffn.experts." in name:
+            group = "routed"
+            _, layer, _, _, slot, projection, _ = name.split(".")
+            key = int(layer), int(slot)
+            by_expert[key] = by_expert.get(key, 0) + end - start
+            if name.endswith(".trellis"):
+                shape = tensor["shape"]
+                require(tensor["dtype"] == "I16" and len(shape) == 3
+                        and all(type(d) is int and d > 0 for d in shape)
+                        and math.prod(shape) * 2 == end - start, "invalid trellis shape")
+                gate_up, down = widths.setdefault(int(layer), ([], []))
+                (down if projection == "w2" else gate_up).append(shape[2])
+        elif name.startswith("mtp."):
+            group = "draft"
+        elif name.startswith("layers.") and name.endswith((".engram.embed.weight", ".engram.embed.scale")):
+            # Native shards put small projections alongside the two large lookup tables.
+            group = "engram"
+        else:
+            group = "other"
+        totals[group] += end - start
+        cursor = end
+
+
+def top_six_bytes(by_expert, experts):
+    """Bounds for six distinct routed slots per layer, independent of routing frequency."""
+    require(experts >= 6 and len(by_expert) == 40 * experts, "missing routed payloads")
+    lower = upper = 0
+    for layer in range(40):
+        sizes = sorted(by_expert.get((layer, i), 0) for i in range(experts))
+        require(sizes[0] > 0, "empty expert")
+        lower += sum(sizes[:6])
+        upper += sum(sizes[-6:])
+    return {"min": lower, "max": upper}
+
+
+def uniform_layers(widths, experts):
+    """A fixed-width gate kernel needs both w1 and w3 to agree across every routed expert."""
+    require(widths.keys() == set(range(40)), "missing trellis layer")
+    counts = {"gate_up_40": 0, "gate_up_48": 0, "down_48": 0}
+    for gate_up, down in widths.values():
+        require(len(gate_up) == 2 * experts and len(down) == experts, "missing expert widths")
+        words = set(gate_up)
+        counts["gate_up_40"] += words == {40}
+        counts["gate_up_48"] += words == {48}
+        counts["down_48"] += set(down) == {48}
+    return counts
+
+
+def read_header(read, name):
+    prefix = read(name, 0, 8)
+    size = int.from_bytes(prefix, "little")
+    require(len(prefix) == 8 and 0 < size <= 3 << 20, "header budget")
+    raw = read(name, 8, 8 + size)
+    require(len(raw) == size, "short header")
+    keys = json.loads(raw)
+    keys.pop("__metadata__", None)
+    return prefix + raw, keys
+
+
+def catalog(name):
     repo, revision = PACKS[name]
     client = build_opener(ProxyHandler({}), PublicRedirect())
     url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
@@ -149,33 +215,46 @@ def probe(name, known, routers=False, rows=None):
                    size, start, end, threading.Event())
         return out.getvalue()
 
+    return files, fetch
+
+
+def probe(name, known, routers=False, rows=None, *, headers=False):
+    files, fetch = catalog(name)
     weights = json.loads(fetch(INDEX))["weight_map"]
     result = inspect(json.loads(fetch("config.json")), weights, files, known)
     # One representative expert shard by default. The first eight bytes give the JSON header length.
     field = FIELDS[result["backbone"]][0]
     sample = weights[f"layers.5.ffn.experts.0.w1.{field}"]
     shards = {sample: []}
-    if routers:
+    if headers:
+        shards = {path: [] for path in sorted(set(weights.values()))}
+        require(0 < len(shards) <= 128 and not result["missing"], "need a complete index with at most 128 shards")
+        result["payload_bytes"] = {"routed": 0, "draft": 0, "engram": 0, "other": 0}
+    if routers or headers:
         for layer in range(40):
             path = weights[f"layers.{layer}.ffn.gate.weight"]
             shards.setdefault(path, []).append(layer)
+    widths, by_expert = {}, {}
     for path, layers in shards.items():
         require(re.fullmatch(r"[\w-]+\.safetensors", path), "unexpected shard name")
-        size = int.from_bytes(fetch(path, 0, 8), "little")
-        require(0 < size <= 3 << 20, "header budget")
-        header = json.loads(fetch(path, 8, 8 + size))
-        header.pop("__metadata__", None)
+        raw, header = read_header(fetch, path)
         require(header.keys() == {k for k, shard in weights.items() if shard == path}
-                and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - 8 - size,
+                and max(v["data_offsets"][1] for v in header.values()) == files[path]["size"] - len(raw),
                 "sample disagrees with index or length")
         check_routers(header, result["experts"], layers)
+        if headers:
+            count_payload(header, result["payload_bytes"], widths, by_expert)
         if rows is not None:
             for layer in layers:
-                gate = fingerprints(fetch, path, 8 + size, header, layer, result["experts"])
+                gate = fingerprints(fetch, path, len(raw), header, layer, result["experts"])
                 # Keep only the two sample headers until we know the original expert IDs.
-                read = partial(expert, fetch, path, 8 + size, header, layer) if layer in SAMPLES else None
+                read = partial(expert, fetch, path, len(raw), header, layer) if layer in SAMPLES else None
                 rows[layer] = gate, read
-    result.update(name=name, revision=revision, headers=len(shards), routers=40 if routers else 0)
+    if headers:
+        result["top_six_bytes"] = top_six_bytes(by_expert, result["experts"])
+        if result["backbone"] != "native":
+            result["uniform_layers"] = uniform_layers(widths, result["experts"])
+    result.update(name=name, revision=PACKS[name][1], headers=len(shards), routers=40 if routers or headers else 0)
     return result
 
 
@@ -197,7 +276,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pack", choices=PACKS, nargs="+")
     parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
-    parser.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--headers", action="store_true", help="count payload bytes and check uniform expert widths from all headers")
+    mode.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
     args = parser.parse_args()
     if args.lineage and args.pack != ["reap"]:
         parser.error("--lineage requires just the reap pack")
@@ -205,7 +286,7 @@ if __name__ == "__main__":
     known = {(f["bytes"], f["sha256"]) for group in ("model", "engram") for f in lock[group]["files"]}
     for name in dict.fromkeys(args.pack):
         try:
-            report = compare_reap(known) if args.lineage else probe(name, known, args.routers)
+            report = compare_reap(known) if args.lineage else probe(name, known, args.routers, headers=args.headers)
             print(json.dumps(report), flush=True)
         except Exception as error:
             raise SystemExit(f"{name} check failed ({type(error).__name__})") from None
