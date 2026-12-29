@@ -107,8 +107,8 @@ controller separately with the same model and engine inputs.
   check used one tokenizer call instead of two for the same chat request.
 - **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
-  for a batch of 32 rows per layer. For native ds41-fast, [measure expert
-  reads separately](docs/tuning.md#native-expert-io).
+  for a batch of 32 rows per layer. For native ds41-fast, [check page sorting and
+  measure expert reads](docs/tuning.md#native-expert-io) on each rank.
 - **Native packing.** The [optional ds41-fast patch](docs/tuning.md#native-scale-packing)
   cut median time per synthetic expert scale region from 7.77 to 0.25 ms
   (−96.8%) on Linux ARM64. The full model pack remains untimed.

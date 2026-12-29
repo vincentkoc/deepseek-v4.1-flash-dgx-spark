@@ -41,6 +41,40 @@ class TestExpertIO(unittest.TestCase):
             "ahead_mib": 5.0, "ahead_hit_mib": 13.3, "demand_gb_s": 2.097,
         })
 
+    def test_weights_and_slot_pool_have_independent_sorting_results(self):
+        prefix = "start [ds41_memory] rank=1 "
+        sorted_row = prefix + "weights: 128 MiB, 80 MiB of it sorted by the kind of the memory page, layers below 8"
+        logs = [
+            sorted_row, sorted_row.replace("128 MiB, 80", "40 MiB, 40"),
+            prefix + "weights: memory pages are not sorted by kind: private reason",
+            prefix + "expert slots: 500 MiB of pages are of one kind",
+            prefix + "expert slots: 0 MiB of pages not sorted by kind: private reason",
+            prefix + "expert slots: 640 MiB of pages sorted by kind\n",
+            prefix + "expert slots: 3 of 40 slabs came right after enough pages",
+            prefix + "weights: the speed of the memory could not be measured",
+        ]
+        result = summarize(logs + layout(1) + readings(1), 1)
+        self.assertEqual(result["page_sorting"], {
+            "weight_mib": 168, "sorted_weight_mib": 120, "weight_fallbacks": 1,
+            "slot_pools": {"one_kind": 1, "unsorted": 1, "sorted": 1},
+        })
+        self.assertNotIn("private", json.dumps(result))
+        self.assertEqual(result["decode"], summarize(layout(1) + readings(1), 1)["decode"])
+
+    def test_missing_and_inconsistent_page_reports(self):
+        self.assertEqual(summarize(layout(), 0)["page_sorting"], {})
+        prefix = "[ds41_memory] rank=0 "
+        for line in [
+            "[ds41_memory] rank=1 expert slots: 40 MiB of pages sorted by kind",
+            prefix + "weights: 40 MiB, 42 MiB of it sorted by the kind of the memory page,",
+            prefix + "weights: 56 MiB, -1 MiB of it sorted by the kind of the memory page,",
+            prefix + "expert slots: 128 MiB of pages private error",
+            prefix + "weights: memory pages are not sorted by kind: x [ds41_memory] rank=1 weights: y",
+        ]:
+            with self.subTest(line=line), self.assertRaises(ValueError) as error:
+                summarize(layout() + [line], 0)
+            self.assertNotIn("private", str(error.exception))
+
     def test_missing_interval_and_zero_wait(self):
         first, last = readings()
         for records in ([], [first], [first, first]):
