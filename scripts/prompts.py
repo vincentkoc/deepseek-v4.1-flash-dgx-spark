@@ -8,7 +8,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from client import LOOKUPS, MODEL, manifest
 
-# Rows per manifest and token counts with the 1214 template, in LOOKUPS order.
+# Rows and token counts for the user text before chat formatting, in LOOKUPS order.
 SHORT = ((596, 8252), (590, 8227), (589, 8216), (594, 8248), (595, 8235), (590, 8231))
 COUNTS = (32800, 32813, 32801, 32821, 32804, 32811)
 HOLDOUT = (59, 67, 73)

@@ -555,6 +555,19 @@ on DeepSeek ports too, so we could not tell which server was in use.
 The test ended before we could verify both ranks again. The portable
 controller does not run this extra check.
 
+We checked both ranks again in a separate session. Both original engine
+processes were still running. Each reported a 4K workspace, native RoCE
+and Engram reads via `io_uring`. The leader was healthy and idle. Both
+established connections on the direct link belonged to the engines.
+The follow-up skipped the model-list requests because the prepared
+file metadata differed from the preflight snapshot.
+
+If you track cache reuse, [Mia’s startup code](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/zig/patches-upstream/0126-dsv41-0126-prepared-only-boot.patch#L832-L884)
+can replace `manifest.json` when `TF_DSV41_PREPARED_WRITE=1`. That
+changes its inode even if the contents stay the same. On each rank,
+the manifest hash and the combined size of the 44 prepared BIN files
+matched preflight. We did not hash the BIN contents in this check.
+
 ## CPU planning time
 
 When preparing a new profile, TensorFold works out which GPU kernels
