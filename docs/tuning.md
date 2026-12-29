@@ -411,8 +411,9 @@ keep the packs and replace the server, library and scripts on both
 ranks together. [Protocol 29](https://github.com/knapcio/ds41-fast/blob/v0.20.4/docs/running.md#upgrading-to-v0204)
 cannot mix with v0.20.3. On kernel 7.0 with driver 580, compare the
 `[ds41_memory]` lines from both starts. The [page sorting change](https://github.com/knapcio/ds41-fast/blob/v0.20.4/CHANGELOG.md)
-can keep weights sorted when v0.20.3 falls back. Record cold startup
-separately from decode.
+can keep weights sorted when v0.20.3 falls back. The [new check](https://github.com/knapcio/ds41-fast/blob/2dc58b28b95ed6dd900ae706dc76ae9b6d1b7564/include/ds41_page_kinds.hpp#L119-L131)
+also allows sorting when at most 2% of the requested pages lack a match.
+Record cold startup separately from decode.
 
 Set `DS41_CUDA_LIB_DIR` to a directory with matching `libcublasLt.so.13`
 and `libcublas.so.13`. Mixing versions can crash image requests.
@@ -524,7 +525,7 @@ clean shutdown. The [prefill summary](https://github.com/knapcio/ds41-fast/blob/
 has no rank field. It can be [absent after an all-hot run](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429).
 Report missing samples as inconclusive.
 
-**Decode.** From this recipe, pass one complete v0.20.3 log per rank.
+**Decode.** Pass one complete log per rank from v0.20.3 or v0.20.4.
 Use the compact pack with one server start per log. Keep raw logs private.
 
 ```sh
@@ -537,6 +538,19 @@ times the [number of resident slots](https://github.com/knapcio/ds41-fast/blob/4
 At 9,048,064 bytes per slot, 9,600 slots use **80.90 GiB per Spark**
 before staging buffers, KV and other weights. All 40 × 384 slots would
 need **129.43 GiB** per Spark. Slot count alone cannot predict hit rate.
+
+Check `page_sorting` on both ranks before comparing decode speed.
+The [weight reports](https://github.com/knapcio/ds41-fast/blob/2dc58b28b95ed6dd900ae706dc76ae9b6d1b7564/src/ds41_page_kinds.cu#L264-L295)
+give the size of each allocation that used sorting. The script adds
+those sizes (`weight_mib`) and the portion sorted (`sorted_weight_mib`).
+`weight_fallbacks` counts attempts that skipped sorting. Those lines
+omit the allocation size.
+
+The [expert-slot pool](https://github.com/knapcio/ds41-fast/blob/2dc58b28b95ed6dd900ae706dc76ae9b6d1b7564/src/ds41_page_kinds.cu#L356-L372)
+has its own result. `slot_pools` counts reports of `sorted`, `one_kind`
+(only one page type) and `unsorted`. A missing field means no matching
+report. Keep these startup totals separate from resident bytes and
+decode reads. Compare both ranks even when their slot counts match.
 
 `decode` covers the first through last proxy sample in each log.
 It stays `null` until the request counter advances between samples.

@@ -1,4 +1,4 @@
-"""Summarize compact expert residency and decode reads from ds41-fast v0.20.3."""
+"""Summarize ds41-fast page sorting, expert residency and decode reads."""
 
 import argparse
 from decimal import Decimal
@@ -16,6 +16,32 @@ READY = re.compile(
 )
 PROXY = "[ds41_tp2_nvme_proxy]"
 COUNTERS = ("reqs", "cold_mib", "nvme_wait_ms", "ahead_mib", "ahead_hit_mib")
+MEMORY = re.compile(r"\[ds41_memory\] rank=(\S+) (weights|expert slots): (.*)")
+WEIGHTS = re.compile(r"([0-9]{1,9}) MiB, ([0-9]{1,9}) MiB of it sorted by the kind of the memory page,")
+POOL = re.compile(r"[0-9]{1,9} MiB of pages (sorted by kind|are of one kind|not sorted by kind: .+)")
+
+
+def page_report(match, rank, pages):
+    source, section, message = match.groups()
+    if source != str(rank) or "[ds41_memory]" in message:
+        raise ValueError("unexpected memory report rank")
+    # One process can report several allocations. Never retain free-form fallback reasons.
+    if section == "weights":
+        if message.startswith("memory pages are not sorted by kind: "):
+            pages["weight_fallbacks"] = pages.get("weight_fallbacks", 0) + 1
+        elif "MiB of it sorted" in message:
+            sizes = WEIGHTS.match(message)
+            if not sizes or int(sizes[2]) > int(sizes[1]):
+                raise ValueError("invalid weight page counts")
+            pages["weight_mib"] = pages.get("weight_mib", 0) + int(sizes[1])
+            pages["sorted_weight_mib"] = pages.get("sorted_weight_mib", 0) + int(sizes[2])
+    elif "MiB of pages" in message:
+        report = POOL.fullmatch(message.rstrip())
+        if not report:
+            raise ValueError("invalid expert page report")
+        state = {"sorted by kind": "sorted", "are of one kind": "one_kind"}.get(report[1], "unsorted")
+        pools = pages.setdefault("slot_pools", {})
+        pools[state] = pools.get(state, 0) + 1
 
 
 def sample(line, rank):
@@ -55,8 +81,11 @@ def interval(first, last):
 def summarize(stream, rank):
     stride = memory = first = last = None
     samples = 0
+    pages = {}
     for line in stream:
-        if "[ds41_tp2]" in line and "resident slots:" in line:
+        if report := MEMORY.search(line):
+            page_report(report, rank, pages)
+        elif "[ds41_tp2]" in line and "resident slots:" in line:
             match = COMPACT.search(line)
             if stride is not None or not match or int(match[1]) != rank:
                 raise ValueError("expected one compact layout for this rank")
@@ -83,7 +112,7 @@ def summarize(stream, rank):
     if not memory:
         raise ValueError("missing compact layout or offload configuration")
     return {"rank": rank, "resident": {**memory, "bytes": stride * memory["slots"]},
-            "proxy_samples": samples, "decode": interval(first, last)}
+            "page_sorting": pages, "proxy_samples": samples, "decode": interval(first, last)}
 
 
 def main():
