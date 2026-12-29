@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check the actual mul1 assets and packed rank directory, independent of prepared images."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -51,7 +52,7 @@ def tables(folder, rank):
     records = doc["tables"]
     require(len(records) == 2 and {t["layer"] for t in records} == set(SPANS),
             "need layers 1 and 14 exactly once")
-    summary = {}
+    checks = []
     for t in records:
         layer = t["layer"]
         split, total = SPANS[layer]
@@ -62,9 +63,17 @@ def tables(folder, rank):
                 == (name, lo, hi, total, size), f"wrong geometry {name}")
         # Encode the on-disk magic from engram_rows.zig as a little-endian integer.
         header = struct.pack("<6Q", 0x31344E4531565344, layer, lo, hi, total, ROWSIZE).ljust(4096, b"\0")
+        checks.append((name, header, size, t["sha256"]))
+
+    def verify(check):
+        name, header, size, expected = check
         actual = digest(folder / name, header, size)
-        require(actual == t["sha256"], f"digest mismatch {name}")
-        summary[name] = actual
+        require(actual == expected, f"digest mismatch {name}")
+        return name, actual
+
+    # Start both large reads after validating both layers. Keep manifest order.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        summary = dict(pool.map(verify, checks))
     require(set(summary) == {f.name for f in folder.glob("engram-l*.bin")}, "unexpected rank files")
     return summary
 
