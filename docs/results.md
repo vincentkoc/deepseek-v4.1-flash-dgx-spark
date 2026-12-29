@@ -723,8 +723,22 @@ The files still carry separate hashes for each model configuration.
 Both TensorFold config readers accepted Mia and Plus-Ten at 384 experts
 and REAP at 256. They rejected the opposite expert counts. These CPU
 checks used the configs and tokenizer without loading the weights.
-We still need to package the runtime, finish the ahead-of-time (AOT)
-kernels and check answers on the GPUs.
+
+### Packaging ArcFlash on a Spark
+
+The leader combined 32 new files with 854 it kept from the base
+archive. We checked the running service before and after packaging
+and confirmed it was unchanged.
+
+| Experts | Input (bytes) | Upload | Packaging | Total | Archive (bytes) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 384 | 48,363,520 | 3.05 s | 14.08 s | 313.22 s | 152,044,898 |
+
+One run per build. Upload and packaging are the elapsed times of the
+two SSH commands. Total time runs from controller launch through exit.
+It includes access checks on both ranks, validation and cleanup. It
+excludes opening the SSH session. We verified the server and follower
+hashes in the archive. Packaging doesn’t run the compiler or start the model.
 
 ### Do the four profiles need different Triton kernels?
 
