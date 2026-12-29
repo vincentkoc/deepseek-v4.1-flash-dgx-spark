@@ -69,6 +69,15 @@ when both copies are absent. It refuses a half-provisioned pair.
 
 ## Startup checks
 
+Before launching either rank, the controller checks each Spark and
+compares its installed launcher’s SHA-256 with the saved digest. Each
+Spark hashes the file during the host check and again just before
+execution. In local tests this took two SSH sessions for preflight,
+down from [four](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/6643cbeafd50471d017aa3e0501bccbca31ee804/scripts/spark.py#L300-L310).
+The preflight packets totaled 528,665 bytes before the change and
+264,553 after it. We measured the controller’s input to the local workers.
+Changing either launcher blocked both starts.
+
 While the model loads, the controller opens one read-only SSH session per
 Spark. Every ten seconds it checks both service invocations. The leader
 also checks the local API. Once the model is ready and idle, both sessions

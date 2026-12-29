@@ -125,8 +125,13 @@ def relay(hosts, kind, receipt):
                     proc.terminate()
 
 
-def inspect_pair(hosts, nic, preparing):
-    nodes = [call(host, "check", nic, i == 0, preparing) for i, host in enumerate(hosts)]
+def inspect_pair(hosts, nic, digests=(None, None)):
+    nodes = []
+    for i, (host, digest) in enumerate(zip(hosts, digests, strict=True)):
+        node = call(host, "check", nic, i == 0, digest)
+        if digest is not None:
+            require(node["program"] == digest, "rank program changed")
+        nodes.append(node)
     a, b = nodes
     net = ipaddress.ip_network(a["ip"] + "/30", strict=False)
     require({a["ip"], b["ip"]} == set(map(str, net.hosts())) and a["network"] == b["network"]
@@ -138,7 +143,7 @@ def inspect_pair(hosts, nic, preparing):
 
 
 def prepare(hosts, nic, check, prefill_4k=False):
-    nodes = inspect_pair(hosts, nic, True)
+    nodes = inspect_pair(hosts, nic)
     if check:
         return
     leader = hosts[0]
@@ -300,15 +305,16 @@ def wait_ready(hosts, activation):
 def start(hosts, nic):
     pair = load("pair.json", hosts)
     require(pair, "run ./prepare.sh first")
-    nodes = inspect_pair(hosts, nic, False)
-    commands = []
-    for host, node, rank in zip(hosts, nodes, pair["ranks"], strict=True):
+    ranks = pair["ranks"]
+    require(len(ranks) == len(hosts), "incomplete pair")
+    commands = [rank_unit.service_argv(Path(r["home"]) / "models/deepseek-1214", r["digest"]) for r in ranks]
+    digests = [cmd[-1] for cmd in commands]
+    nodes = inspect_pair(hosts, nic, digests)
+    for node, rank in zip(nodes, ranks, strict=True):
         require(node["key"] and node["seal"] == rank["seal"] and node["home"] == rank["home"],
                 "rank key missing or host changed")
-        call(host, "verify", rank["digest"])
-        commands.append(rank_unit.service_argv(Path(node["home"]) / "models/deepseek-1214", rank["digest"]))
     label = "DeepSeek-1214-" + secrets.token_hex(16)
-    activation = dict(hosts=hosts, description=label, units=[None, None], digests=[c[-1] for c in commands],
+    activation = dict(hosts=hosts, description=label, units=[None, None], digests=digests,
                       prefill_4k=pair.get("prefill_4k", False))
     save("active.json", activation)
 
