@@ -107,6 +107,12 @@ Read in file order. Each line is a group. Send only the bodies in
 `requests` to `/v1/chat/completions`. Start both requests in a `dual`
 group together and finish the group before starting the next one.
 
+In the export, `prompt_tokens` counts the user text for each lookup.
+The [pinned tokenizer](../scripts/weights.lock.json) reproduced all 15
+distinct counts. With thinking off, the 1214 chat template added four
+tokens to each of the six 32K prompts. The first went from 32,800 to
+32,804. Use the server’s input count to calculate prefill speed.
+
 - Exclude `warmup` and `workspace`. Confirm the workspace on both ranks.
 - On `measure`, compare the same seeds across two blocks of three.
   Track time to first text at 8K and 32K. Check input length within
@@ -117,7 +123,7 @@ group together and finish the group before starting the next one.
 - Check exact answers for edits, lookups and the twelve `holdout` tasks.
   Trim surrounding whitespace on seals. Elsewhere allow one final newline.
   Treat generated code as text. The last two `long` examples test
-  retrieval at 65,558 and 122,922 tokens.
+  retrieval with 65,558 and 122,922 tokens of user text.
 
 This gives 60 requests in 52 groups. The exporter leaves timing, server
 health and tool checks to the caller.
@@ -309,7 +315,9 @@ asking for a shorter reply produced three wrong counts.
 
 [REAP pruning](https://github.com/Libertai/deepseek-v41-flash-reap/blob/210ccebac92172fb58655c7b95f6a6776f57a641/README.md)
 produces different weights. It needs a compatible loader and its own
-quality tests. We used the original expert set in every run.
+quality tests. The [0.85 routing test](results.md#expert-routing) kept
+all the original experts. We [verified the pruned weights](checkpoints.md#make-a-reap-copy-from-mia)
+but have yet to measure answer quality with them.
 
 ## Other engines on two Sparks
 

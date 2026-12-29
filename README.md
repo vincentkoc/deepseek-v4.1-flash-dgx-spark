@@ -96,7 +96,9 @@ controller separately with the same model and engine inputs.
   fell from 615.72 to 356.51 s (−42.1%).
 - **Warmup after reboot.** In a [4K test](docs/results.md#4k-warmup-after-a-reboot),
   the first correct answer arrived 172.50 s after the follower reported
-  a successful start. A later access check failed.
+  a successful start. Both ranks were still running at a later check.
+  We excluded this run from the restart table because the original
+  access check failed.
 - **Controller.** Local tests used 2 SSH sessions for [20 pending polls](docs/setup.md#startup-checks)
   (down from 63) and 2 for [six lookups](docs/setup.md#benchmark-sessions)
   (down from 27). Compression cut preflight input by 66.6%. The quick 32K
