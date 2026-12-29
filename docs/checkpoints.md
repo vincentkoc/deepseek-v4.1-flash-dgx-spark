@@ -266,6 +266,107 @@ time and check answers before choosing a build.
 
 </details>
 
+### Build the ARM64 binaries away from the Sparks
+
+Compile the GPU kernels once, then reuse them for the 384- and
+256-expert builds. The expert count changes in Zig. Both builds use
+the same CUDA source. You can use a Linux ARM64 machine without
+a GPU or model weights. [See build times and memory](results.md#compiling-on-a-separate-arm64-builder).
+
+<details>
+<summary>Build SM121 kernels, the server, follower and three CPU tools</summary>
+
+Start with the [patched TensorFold tree above](#build-for-reap-or-test-fixed-widths)
+before applying the expert count change. Use absolute paths for `TF`
+and `WORK`. Run both blocks in Bash from the recipe root.
+
+We used Zig 0.17.0, GCC 12.2 and CUDA 13.5.37. The [NVIDIA archives](https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json)
+were the `linux-sbsa` packages for `cuda_nvcc`, `cuda_crt`,
+`cuda_cudart`, `cccl`, `libnvvm` and `cuda_cuobjdump`.
+
+**1. Build the kernels.** Keep this directory private. Start fresh
+if you change the source, CUDA toolchain or GPU target.
+
+```bash
+set -euo pipefail
+gpu="$WORK/sm121"
+nvcc=$(command -v nvcc)
+mkdir -m 700 "$gpu"
+mkdir "$gpu/share"
+(
+  cd "$TF"
+  "$nvcc" -fatbin -O3 -std=c++17 -gencode=arch=compute_121,code=sm_121 \
+    -o "$gpu/share/tp_mailbox.fatbin" zig/src/fabric/tp/mailbox.cu
+  zig build fatbins fatbins-dsv41 -Dtarget=aarch64-linux-gnu.2.28 -Dcpu=baseline \
+    -Dnvcc="$nvcc" -Ddsv41-nvcc="$nvcc" -Dtp-fatbin="$gpu/share/tp_mailbox.fatbin" \
+    -Dsm=121 -Doptimize=ReleaseFast -j2 --prefix "$gpu"
+)
+(
+  cd "$gpu"
+  images=(fatbin/*.fatbin)
+  test "${#images[@]}" -eq 246
+  sha256sum "${images[@]}" share/tp_mailbox.fatbin > SHA256SUMS
+)
+```
+
+Inspect the images with `cuobjdump --list-elf`. Only
+`prefill_attention_volta.fatbin` and `qmm_volta.fatbin` should be empty.
+Each other image needs SM121 or SM121a code. The mailbox needs SM121.
+The checksums catch changes between builds. They don’t verify the GPU target.
+
+**2. Build the programs.** For REAP, set `experts=256` and use the
+256-expert patch generated above. To build both, repeat this block
+on a fresh copy of the patched 384-expert tree. Keep `WORK` unchanged.
+
+```bash
+set -euo pipefail
+experts=384
+gpu="$WORK/sm121"
+out="$WORK/arm64-$experts"
+patch="$PWD/scripts/arc_arm64.patch"
+(cd "$gpu" && sha256sum -c --quiet SHA256SUMS)
+mkdir -m 700 "$out"
+mkdir "$out/share" "$out/build-only"
+cp "$gpu/share/tp_mailbox.fatbin" "$out/share/"
+(
+  cd "$TF"
+  case "$experts" in
+    384) ;;
+    256) git apply "$WORK/0900-widths.patch" ;;
+    *) exit 2 ;;
+  esac
+  grep -Fxq "    experts: u32 = $experts," zig/src/families/deepseek_v41/config.zig
+  git apply --check "$patch"
+  git apply "$patch"
+  flags=(-Dtarget=aarch64-linux-gnu.2.28 -Dcpu=baseline -Doptimize=ReleaseFast -j1)
+  zig build dsv41-serve "${flags[@]}" -Dsm=121 -Dstrip=true -Dprebuilt-sm121=true \
+    -Dfatbins="$gpu/fatbin" -Ddsv41-fatbins="$gpu/fatbin" \
+    -Dtp-fatbin="$out/share/tp_mailbox.fatbin" --prefix "$out"
+  (cd "$out" && sha256sum bin/tensorfold-dsv41 bin/tf-dsv41 > "$WORK/server-$experts.sums")
+  zig build dsv41-assets dsv41-engram-pack "${flags[@]}" --prefix "$out"
+  (cd "$out" && sha256sum -c "$WORK/server-$experts.sums")
+  test -x "$out/bin/tf-dsv41-loop-check"
+  mv "$out/bin/tf-dsv41-loop-check" "$out/build-only/"
+  for tool in tensorfold-dsv41 tf-dsv41 tf-dsv41-assets tf-dsv41-token-map tf-dsv41-engram-pack; do
+    test -x "$out/bin/$tool"
+  done
+)
+```
+
+Use `-Dprebuilt-sm121=true` only with the kernels you just built and
+verified. The [patch](../scripts/arc_arm64.patch) keeps the SM121
+compatibility check when loading prebuilt kernels. It builds the
+follower first, strips debug info from both programs and the planner,
+and targets baseline ARM64 with glibc 2.28 for the three CPU tools.
+The extra loop adapter checker targets the build host. Copy only
+the five programs in `bin/`. Leave `build-only/` on the builder.
+
+Keep the matching libraries, reference code, tools, dense plan and
+notices when packaging. Build the AOT assets for each profile and
+check answers on the Sparks before comparing throughput.
+
+</details>
+
 ### Check the Engram projections
 
 The tables and their `wkv` projections are separate. Read the
