@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import zlib
 
 HERE = Path(__file__).resolve().parent
 if __name__ == "__main__":
@@ -34,12 +35,22 @@ FILES = """node.py bundle.py engine_config.py sources.py offline.py stage.py rel
 collective.py check_rank.py pack_tables.py rank_unit.py rank_runtime.py runtime.lock.json
 weights.lock.json nccl_ports.py planner.patch build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
 
-# Send only named recipe sources over stdin. The remote never receives local
-# settings, controller state, the checkout or a login key.
-BOOT = """import json,os,sys,tempfile,re
+# Read exactly one bounded frame. A release or a watch command can already
+# be buffered on the same stream when the worker starts.
+BOOT = """import json,os,sys,tempfile,re,zlib
 from pathlib import Path
 os.umask(0o077)
-host,action,args,files=json.loads(sys.stdin.buffer.readline(1<<20))
+stream=sys.stdin.buffer
+header=stream.read(4)
+size=int.from_bytes(header,"big")
+if len(header)!=4 or not 0<size<1<<20: raise SystemExit("invalid recipe size")
+frame=stream.read(size)
+reader=zlib.decompressobj()
+try: data=reader.decompress(frame,1<<20)
+except zlib.error: raise SystemExit("invalid compressed recipe") from None
+if len(frame)!=size or len(data)>=1<<20 or not reader.eof or reader.unused_data:
+    raise SystemExit("incomplete or oversized recipe")
+host,action,args,files=json.loads(data)
 with tempfile.TemporaryDirectory(dir=Path.home()) as d:
     for name,source in files.items():
         if not re.fullmatch(r'[a-z][a-z0-9_.]+',name): raise SystemExit('invalid filename')
@@ -86,10 +97,13 @@ def load(name, hosts):
 
 def packet(host, action, args):
     names = FILES + ["client.py"] if action in ("watch", "bench", "snapshot") and args[0] else FILES
+    # Only the named sources go to a rank. Keep settings and keys local.
     files = {name: (HERE / name).read_text() for name in names}
-    data = json.dumps([host, action, args, files]).encode() + b"\n"
+    data = json.dumps([host, action, args, files]).encode()
     require(len(data) < 1 << 20, "recipe packet too large")
-    return data
+    frame = zlib.compress(data, level=3)
+    require(len(frame) < 1 << 20, "compressed recipe too large")
+    return len(frame).to_bytes(4, "big") + frame
 
 
 def remote(host):

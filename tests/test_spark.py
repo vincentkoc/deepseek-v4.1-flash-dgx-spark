@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import zlib
 
 import client
 import node
@@ -27,7 +28,10 @@ def node_info(i):
 class Transport(unittest.TestCase):
     def test_isolated_guest_packet_imports_every_dependency(self):
         data = spark.packet(HOSTS[0], "status", [])
-        files = json.loads(data)[3]
+        self.assertEqual(int.from_bytes(data[:4], "big"), len(data) - 4)
+        plain = zlib.decompress(data[4:])
+        self.assertLess(len(data), len(plain) // 2)
+        files = json.loads(plain)[3]
         self.assertIn("nccl_ports.py", files)
         self.assertNotIn("local.toml", files)
         self.assertNotIn("spark.py", files)
@@ -39,6 +43,35 @@ class Transport(unittest.TestCase):
                                         env={**os.environ, "HOME": directory})
             self.assertEqual(p.strip().decode(), spark.rank_unit.UNIT)
             self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_release_stream_starts_after_recipe(self):
+        tail = b"\x00\xff\n?" * 4096
+        data = spark.packet(HOSTS[1], "receive", [])
+        boot = spark.BOOT.replace("node.dispatch(host,action,args)",
+                                  "sys.stdout.buffer.write(sys.stdin.buffer.read())")
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.check_output([sys.executable, "-I", "-B", "-c", boot], input=data + tail,
+                                             env={**os.environ, "HOME": directory})
+            self.assertEqual(result, tail)
+            self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_invalid_recipe_is_rejected_before_extraction(self):
+        frame = spark.packet(HOSTS[0], "status", [])[4:]
+        big = zlib.compress(b" " * (1 << 20) + b"[]")
+        # Exercise the wire limit and the decoded limit independently.
+        for raw in (b"", b"\0" * 3, b"\0" * 4, (1 << 20).to_bytes(4, "big"),
+                    len(frame).to_bytes(4, "big") + frame[:-1],
+                    len(frame).to_bytes(4, "big") + frame[:-1] + bytes([frame[-1] ^ 1]),
+                    (len(frame) + 1).to_bytes(4, "big") + frame,
+                    (len(frame) * 2).to_bytes(4, "big") + frame * 2,
+                    len(big).to_bytes(4, "big") + big):
+            with self.subTest(size=len(raw)), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run([sys.executable, "-I", "-B", "-c", spark.BOOT], input=raw,
+                                        env={**os.environ, "HOME": directory}, capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(result.stderr.strip(), (b"invalid recipe size", b"invalid compressed recipe",
+                                                      b"incomplete or oversized recipe"))
+                self.assertFalse(list(Path(directory).iterdir()))
 
     def test_shell_entry_points(self):
         hints = {"prepare": "local.toml", "start": "32K", "stop": "idle"}

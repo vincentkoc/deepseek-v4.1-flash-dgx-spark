@@ -74,9 +74,13 @@ compares its installed launcher’s SHA-256 with the saved digest. Each
 Spark hashes the file during the host check and again just before
 execution. In local tests this took two SSH sessions for preflight,
 down from [four](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/6643cbeafd50471d017aa3e0501bccbca31ee804/scripts/spark.py#L300-L310).
-The preflight packets totaled 528,665 bytes before the change and
-264,553 after it. We measured the controller’s input to the local workers.
 Changing either launcher blocked both starts.
+
+The controller compresses the recipe before sending it. In a separate
+two-host preflight test, this reduced the input to the local workers
+from 265,871 to 88,732 bytes (−66.6%). We counted the recipe and its
+header. The SSH command and protocol overhead are separate. A following
+release archive travels unchanged on the same stream.
 
 While the model loads, the controller opens one read-only SSH session per
 Spark. Every ten seconds it checks both service invocations. The leader
