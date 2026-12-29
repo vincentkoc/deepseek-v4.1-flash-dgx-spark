@@ -294,7 +294,8 @@ def status(hosts, bench, repeat=1):
             detail = ""
             if activation.get("prefill_4k"):
                 detail = ", 4K workspace ready" if unit.get("prefill") == "4k" else ", 4K workspace pending"
-            print(host, "active" + detail)
+            reader = "Engram via io_uring" if unit["engram_uring"] else "Engram reader unconfirmed"
+            print(host, f"active{detail}, {reader}")
         else:
             verified = False
             print(host, "waiting for", "Engram reads" if unit["roce"] else "native RoCE")

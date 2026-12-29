@@ -6,7 +6,7 @@ a 262,144-token pool and local Engram tables. Unless a section says
 otherwise, tests used 2K prefill, full routing and no saved sessions.
 Thinking was off unless a test specifies a reasoning effort.
 
-[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart) · [CPU planning](#cpu-planning-time)
+[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Engram reads](#engram-reads-from-nvme) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart) · [CPU planning](#cpu-planning-time)
 
 ## New prose
 
@@ -430,6 +430,52 @@ requests. Start with the original prompt for seed 79.
 ```text
 79 83 89 97 101 103 107 109 113 127 131 137
 ```
+
+</details>
+
+## Engram reads from NVMe
+
+At 32 rows per layer, `io_uring` had the lowest median on both Sparks.
+Under CPU load, polled AIO had a shorter tail on rank 0. These times cover
+one batch of lookups across layers 1 and 14. They exclude token generation.
+
+Each cell gives **p50 / p90 in milliseconds**. Rank 0 is the leader.
+The 32-row case used 200 trials. The 256-row case used 60 trials while
+six threads kept CPUs busy.
+
+| Reader | 32 rows, rank 0 | 32 rows, rank 1 | 256 rows under load, rank 0 | 256 rows under load, rank 1 |
+| --- | ---: | ---: | ---: | ---: |
+| `threads` | 0.51 / 0.67 | 0.43 / 0.55 | 2.55 / 2.97 | 2.10 / 2.29 |
+| `aio` | 0.26 / 0.31 | 0.18 / 0.21 | 1.25 / 1.28 | 0.84 / 0.87 |
+| `aio-poll` | 0.21 / 0.25 | 0.43 / 0.44 | 0.75 / 0.82 | 0.84 / 0.87 |
+| `io_uring` | 0.20 / 0.24 | 0.14 / 0.16 | 1.14 / 1.19 | 0.82 / 1.10 |
+
+<details>
+<summary>Run the reader comparison on an idle Spark</summary>
+
+After preparation and before starting the service, run this on each
+Spark as the account that owns the tables. Set `rank` to 0 or 1.
+Use `releases.engine.sha256` from the leader’s matching `build-*.json`
+receipt for `engine_sha`. Set `cpus` to eight available CPU IDs in
+`taskset` format. The last two tests per reader deliberately add load.
+
+```sh
+root="$HOME/models/deepseek-1214"
+engine="$root/runtime/engine-${engine_sha:?}"
+taskset -c "${cpus:?}" nice -n 5 env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$engine/lib" \
+  "$engine/bin/tf-dsv41" engram-probe "$root/tables-r${rank:?}" "$rank" 2
+```
+
+Check for skipped readers and buffered I/O. In our run, all four modes
+ran and both shards opened with `O_DIRECT` on each Spark. The reader
+issued all 12,800 requested rows in every 32-row case. Under load it
+issued 30,711–30,717 of 30,720. Some rows were already cached.
+
+[TensorFold’s reader probe](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_probe.zig)
+uses 65,536 cache entries per layer. Serving uses 524,288. Ignore the
+separate raw device timings when comparing readers. That loop discards
+the return value of `pread`. The probe runs readers in a fixed order.
+Retest with real requests before changing the serving configuration.
 
 </details>
 

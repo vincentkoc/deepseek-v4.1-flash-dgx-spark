@@ -60,8 +60,11 @@ def link(interface):
 
 def runtime_checks(log):
     events = {json.loads(line[7:])["event"] for line in log.splitlines() if line.startswith("tf1214 ")}
+    # A generic read still proves Engram opened, but mixed evidence cannot
+    # identify a single reader for this invocation.
+    readers = events & {"engram-uring", "engram-read"}
     checks = {"roce": {"native-ib", "native-adapter", "tp-roce", "roce-gid"} <= events,
-            "engram": bool(events.intersection({"engram-uring", "engram-read"}))}
+              "engram": bool(readers), "engram_uring": readers == {"engram-uring"}}
     if "prefill-4k-fallback" in events:
         checks["prefill"] = "fallback"
     elif "prefill-4k-workspace" in events:
