@@ -158,8 +158,16 @@ python3 -I -B scripts/reap.py --compare "$MIA_DIR" "$REAP_DIR"
 
 Point it at the directories containing the shards. It checks both
 sets of pinned hashes and compares the projected bytes in memory.
-Expect about 472 GiB of reads, including a second pass over the Mia
-tensors that REAP keeps. It skips support files and writes no weights.
+Budget up to about 472 GiB of reads. The check finds large tensors
+that appear in the same order in both packs. One Mia read feeds both
+the shard hash and the comparison for each of those tensors. The hash
+still covers all the discarded weights. The tool skips support files
+and writes no weights.
+
+On scaled copies of the tensor layouts from layers 1, 11 and 30, the
+comparison requested 21–22% fewer bytes. We used synthetic payloads at
+1/16 scale and excluded header and router lookups. Elapsed time in memory
+varied across 14 paired trials. We have no full-pack NVMe timing for this change.
 
 If you already have the pinned Mia files, [rebuild kryat’s 256-expert pack](../scripts/reap.py)
 in a new directory. Allow **138 GiB of free space**. The script requests
