@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -178,6 +179,9 @@ class TwoSparks(unittest.TestCase):
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.events, self.units = [], [None, None]
         self.nodes = [node_info(0), node_info(1)]
+        self.faults = {}
+        self.warming = 0
+        self.watch = stack.enter_context(mock.patch("spark.pair_control.ssh_command", side_effect=self.watch_command))
         self.idle = True
         self.roce = [True, True]
         self.engram = [False, False]
@@ -236,6 +240,72 @@ class TwoSparks(unittest.TestCase):
             i = int(args[0])
             return dict(correct=True, first_text_ms=(30, 10, 20, 40, 50, 60)[i], seed=client.LOOKUPS[i][0])
         return dict(correct=True)
+
+    def watch_command(self, host, *args):
+        self.assertEqual(args, ("/usr/bin/timeout", "--kill-after=12s", "1815s",
+                                "/usr/bin/python3", "-I", "-B", "-c", spark.BOOT, host))
+        rank = HOSTS.index(host)
+        fault = self.faults.get(host)
+        unit = None if fault == "missing" else self.units[rank]
+        proof = self.call(host, "status", True)
+        if fault == "replaced":
+            proof["InvocationID"] = "c" * 32
+
+        # Exercise the real pipes, packet, watch loop and controller with
+        # local workers. Stand in for systemd and the leader's loopback API.
+        fixture = f"""    import node
+    assert action == "watch" and host == {host!r} and args == [{rank == 0!r}]
+    node.status = lambda prove=False: {proof!r} if prove else {unit!r}
+    if args[0]:
+        import client
+        checks = iter([False] * {self.warming} + [True])
+        client.health = lambda: dict(ready=next(checks), idle={self.idle})
+"""
+        entry = {"partial": "sys.stdout.write('[')", "sequence": "print('[1, null, null]')"}
+        tail = {"exit": "raise SystemExit(1)", "extra": "print('extra')"}
+        code = spark.BOOT.replace("    import node\n", fixture)
+        code = code.replace("node.dispatch(host,action,args)", entry.get(fault, "node.watch(*args)"))
+        home = f"import os\nos.environ['HOME'] = {str(spark.STATE)!r}\n"
+        return [sys.executable, "-I", "-B", "-c", home + code + "\n" + tail.get(fault, "")]
+
+    def test_two_startup_channels_regardless_of_load_time(self):
+        spark.prepare(HOSTS, "", False)
+        self.warming = 20
+        with mock.patch("spark.time", spec=["sleep"]) as clock:
+            spark.start(HOSTS, "")
+        self.assertEqual(clock.sleep.call_args_list, [mock.call(10)] * 20)
+        self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
+        self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
+        self.assertEqual(sorted(p.name for p in spark.STATE.iterdir()), ["active.json", "pair.json"])
+
+    def test_timeout_stops_both_checks_before_smoke(self):
+        spark.prepare(HOSTS, "", False)
+        self.warming = 1
+        previous = signal.getsignal(signal.SIGALRM)
+
+        def expire(_seconds):
+            signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)
+
+        with mock.patch("spark.time", sleep=expire), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(TimeoutError, "timed out"):
+                spark.start(HOSTS, "")
+        self.assertEqual(signal.getsignal(signal.SIGALRM), previous)
+        self.assertNotIn((HOSTS[0], "smoke"), self.events)
+        self.assertEqual(self.watch.call_count, 2)
+        spark.stop(HOSTS)
+
+    def test_failure_on_either_channel_prevents_first_prompt(self):
+        spark.prepare(HOSTS, "", False)
+        for host in HOSTS:
+            for fault, reason in (("partial", "incomplete"), ("sequence", "out-of-order"),
+                                  ("missing", "unrecognized service"), ("replaced", "replaced"),
+                                  ("exit", "channel failed"), ("extra", "channel failed")):
+                with self.subTest(host=host, fault=fault):
+                    self.faults = {host: fault}
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, reason):
+                        spark.start(HOSTS, "")
+                    self.assertNotIn((HOSTS[0], "smoke"), self.events)
+                    spark.stop(HOSTS)
 
     def test_open_tables_on_first_inference(self):
         spark.prepare(HOSTS, "", False)

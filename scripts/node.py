@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import pwd
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -96,6 +97,27 @@ def status(prove=False):
                        "_SYSTEMD_INVOCATION_ID=" + unit["InvocationID"])
             unit.update(runtime_checks(log))
     return unit
+
+
+def watch(leader):
+    if leader:
+        from client import health
+
+    # One outstanding observation per rank. The controller can ask only for
+    # another sample or the final journal proof. EOF ends this launch's watch.
+    channel = sys.stdin.buffer
+    for index in range(180):
+        unit = status()
+        print(json.dumps([index, unit, health() if leader and unit else None]), flush=True)
+        require(select.select([channel], [], [], 90)[0], "startup controller stopped responding")
+        request = channel.read(1)
+        if not request:
+            return
+        if request == b"!":
+            print(json.dumps(status(True)), flush=True)
+            return
+        require(request == b"?", "invalid startup request")
+    raise TimeoutError("startup timed out")
 
 
 def inspect_host(interface, leader, preparing):
@@ -238,6 +260,9 @@ def check_program(digest):
 def dispatch(host, action, args):
     require(socket.gethostname() == host and os.getuid() == os.getgid() == 1000
             and Path(pwd.getpwuid(1000).pw_dir) == Path.home(), "wrong Spark or user")
+    if action == "watch":
+        watch(*args)
+        return
     if action == "send":
         copy_release(*args, False)
         return

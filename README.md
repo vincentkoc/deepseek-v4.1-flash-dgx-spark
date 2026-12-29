@@ -94,6 +94,8 @@ controller separately with the same model and engine inputs.
   [122,923-token prompt](docs/results.md#long-input) in one uncached test.
 - **Preparation.** With a four-CPU quota on ARM64, [4K kernel planning](docs/results.md#cpu-planning-time)
   fell from 615.72 to 356.51 s (−42.1%).
+- **Startup checks.** In a [controller test with 20 warmup polls](docs/setup.md#startup-checks),
+  waiting for readiness and verifying RoCE took 2 SSH sessions, down from 63.
 - **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
   for a batch of 32 rows per layer.
