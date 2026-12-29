@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr
 import hashlib
 import io
+from itertools import combinations, permutations
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,44 @@ class TestRebuild(unittest.TestCase):
         for src, dest, size in ((raw[:-1], raw, len(raw)), (raw, raw[:8], len(raw)), (raw, raw, len(raw) + 1)):
             with self.assertRaises(ValueError):
                 assemble(40, src, dest, size)
+
+    def test_forward_path_maximizes_bytes_with_reordered_tensors(self):
+        tensors = [slice(0, 1), slice(1, 4), slice(4, 12), slice(12, 13), slice(13, 16)]
+        for order in permutations(tensors):
+            items = [b"header", *order, b"router"]
+            selected = [items[i] for i in sorted(reap.forward_spans(items))]
+            self.assertEqual(selected, sorted(selected, key=lambda s: s.start))
+            # A tiny exhaustive reference also covers ties and skipping a
+            # group of small tensors in favor of one large tensor.
+            best = max(sum(s.stop - s.start for s in subset)
+                       for size in range(len(order) + 1) for subset in combinations(order, size)
+                       if all(a.stop <= b.start for a, b in zip(subset, subset[1:])))
+            self.assertEqual(sum(s.stop - s.start for s in selected), best)
+
+    def test_compare_covers_gaps_once_and_reuses_forward_reads(self):
+        parent = b"0123456789abcd"
+        items = [b"H", slice(6, 7), slice(1, 6), b"G", slice(8, 12)]
+        target = b"H612345G89ab"
+        spec = {"bytes": len(parent), "sha256": hashlib.sha256(parent).hexdigest()}
+        with TemporaryFile() as src, patch.object(reap, "BUFFER", 2):
+            src.write(parent)
+            src.flush()
+            with patch.object(reap.os, "pread", wraps=os.pread) as read:
+                actual = reap.compare_shard(items, src, io.BytesIO(target), spec)
+            self.assertEqual(actual, hashlib.sha256(target).hexdigest())
+            self.assertEqual(sum(call.args[1] for call in read.call_args_list), len(parent) + 1)
+            for i in (0, 3, 6, 7, 13):
+                src.seek(0)
+                src.write(parent[:i] + b"x" + parent[i + 1:])
+                src.flush()
+                with self.assertRaisesRegex(ValueError, "wrong Mia"):
+                    reap.compare_shard(items, src, io.BytesIO(target), spec)
+            src.seek(0)
+            src.write(parent)
+            src.flush()
+            for wrong in (target[:-1], target + b"x", target.replace(b"6", b"x")):
+                with self.assertRaises(ValueError):
+                    reap.compare_shard(items, src, io.BytesIO(wrong), spec)
 
     def test_compare_local_shards(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()

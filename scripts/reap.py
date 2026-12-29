@@ -1,8 +1,10 @@
 """Rebuild REAP-256E from Mia and public ranges, or compare both packs offline."""
 import argparse
+from bisect import bisect_right
 import hashlib
 import json
 import os
+from operator import itemgetter
 from pathlib import Path
 import re
 import shutil
@@ -86,6 +88,61 @@ def from_file(src):
     return lambda _, start, stop: os.pread(src.fileno(), stop - start, start)
 
 
+def forward_spans(items, minimum=1):
+    """Find the most Mia bytes we can hash in REAP order without rewinding."""
+    # Each entry keeps the best byte count up to a source offset. A new
+    # path replaces later finishes that save no more bytes. Link indices
+    # instead of copying the entire history for every tensor.
+    paths = [(0, 0, None)]
+    for i, item in enumerate(items):
+        if isinstance(item, bytes) or item.stop - item.start < minimum:
+            continue
+        prior = bisect_right(paths, item.start, key=itemgetter(0)) - 1
+        _, saved, previous = paths[prior]
+        saved += item.stop - item.start
+        first = bisect_right(paths, item.stop, key=itemgetter(0))
+        if paths[first - 1][1] >= saved:
+            continue
+        end = bisect_right(paths, saved, key=itemgetter(1))
+        paths[first:end] = [(item.stop, saved, (i, previous))]
+
+    selected = set()
+    link = paths[-1][2]
+    while link is not None:
+        index, link = link
+        selected.add(index)
+    return selected
+
+
+def compare_shard(items, src, dst, spec):
+    # Keep small scales out of the schedule. Hash them with their neighbors
+    # to avoid splitting one large read into thousands of tiny updates.
+    selected = forward_spans(items, min(BUFFER, 256 << 10))
+    original, actual = hashlib.sha256(), hashlib.sha256()
+    cursor = 0
+    matched = True
+    for i, item in enumerate(items):
+        reuse = i in selected
+        if reuse and cursor < item.start:
+            # Read any intervening bytes, including discarded weights.
+            # Only these ranges and forward spans enter the source hash.
+            for block in parts([slice(cursor, item.start)], src):
+                original.update(block)
+        if reuse:
+            cursor = item.stop
+        for block in parts([item], src):
+            if reuse:
+                original.update(block)
+            matched &= dst.read(len(block)) == block
+            actual.update(block)
+    for block in parts([slice(cursor, spec["bytes"])], src):
+        original.update(block)
+    require(original.hexdigest() == spec["sha256"], "wrong Mia shard")
+    require(matched, "projected bytes differ")
+    require(not dst.read(1), "trailing data")
+    return actual.hexdigest()
+
+
 def compare(mia, reference):
     """Match a local REAP release against the projected Mia bytes without a third copy."""
     check_dir(mia)
@@ -99,16 +156,11 @@ def compare(mia, reference):
         require(size is not None and checked_file(src_path) == specs[name]["bytes"], "missing or truncated shard")
         before = identity(src_path), identity(dst_path)
         with source(src_path) as src, source(dst_path) as dst:
-            require(hashlib.file_digest(src, "sha256").hexdigest() == specs[name]["sha256"], "wrong Mia shard")
-            # Header and router reads use pread, leaving the sequential comparison at byte zero.
-            spans = projection(layer, name, from_file(src), from_file(dst), size)
-            actual = hashlib.sha256()
-            for block in parts(spans, src):
-                require(dst.read(len(block)) == block, "projected bytes differ")
-                actual.update(block)
-            require(not dst.read(1), "trailing data")
+            # Positional reads leave the sequential REAP comparison at byte zero.
+            spans = list(projection(layer, name, from_file(src), from_file(dst), size))
+            actual = compare_shard(spans, src, dst, specs[name])
         require(before == (identity(src_path), identity(dst_path)), "input changed")
-        shards.append((name, size, actual.hexdigest()))
+        shards.append((name, size, actual))
         print(f"Compared {layer + 1}/{len(specs)}", file=sys.stderr, flush=True)
     require(inventory_hash(shards) == SHARDS, "REAP release mismatch")
     return {"matched_shards": len(shards)}
