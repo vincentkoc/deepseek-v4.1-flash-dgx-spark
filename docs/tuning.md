@@ -398,7 +398,7 @@ for the same protocol on one rail. The prompts and deployments differ.
 | [Native · ds41-fast](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/CARD.md) | 78.91 | [57.20 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-knapcio-ds41-fast-v0200-tp2/rigmark.json) | 53.81 | 3.943 s | 15/15 | 4/5 | 11/12 | 1.2963 |
 | [JANGHT 2.97 · Ocean’s 12](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/CARD.md) | 94.05 | [47.18 s](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/rigmark.json) | 66.97 | 6.644 s | 15/15 | 4/5 | 12/12 | 1.3173 |
 
-**Turbo alone passed all three checks** across the ten low-effort runs.
+**Only Turbo passed all three checks in the table.**
 All 15 streams finished, all five Go packages passed and all 12 tasks succeeded.
 Sprint had the highest code rate. Turbo showed code **3.92 s earlier**.
 Median time to finish was 48.42 s for Turbo and 52.70 s for Sprint.
@@ -406,15 +406,24 @@ Sprint’s fourth code stream hit the 8,192-token cap. Both use
 a 0.85 expert threshold. Quality keeps all six selected experts.
 All three ran ArcFlash v1.5.0 on two ASUS GX10s.
 
-The other two runs used DGX Sparks. Native ds41-fast v0.20.0 missed the
+The other two rows used DGX Sparks. Native ds41-fast v0.20.0 missed the
 statement-redaction task. [Ocean’s 12](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/runs/deepseek-v41-flash-1214-oceans12-3bpw-tp2/entry.json)
 uses a different fine-tune and skips experts. Lower prompt negative log
 likelihood (NLL) means higher probability on the reference text.
 
+A separate [Sprint v1.6.0 run](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v160-plusten-sprint-p5-tp2/CARD.md)
+on two GX10s also passed all three checks. All five Go packages passed
+their 11 generated tests under `go test -race`. At 100.87 code tokens/s,
+the [median first token](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v160-plusten-sprint-p5-tp2/rigmark.json)
+arrived at 0.30 s, visible code at **41.88 s** and the stream finished
+at 52.98 s. The [32K prompt](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-arcflash-v160-plusten-sprint-p5-tp2/prefill-32768.json)
+took 5.125 s cold and 0.050 s on replay with 32,767 tokens cached.
+Use the cold number for a new document.
+
 <details>
 <summary>Which measurements can I compare?</summary>
 
-We rebuilt the [board](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/site/data/leaderboard.json) with its
+We rebuilt the 28 December [board](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/site/data/leaderboard.json) with its
 [pinned tools](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/leaderboard/build.py) and matched the published file byte for byte.
 Of 304 entries, 30 used DeepSeek V4.1 Flash in the two-device class.
 Thirteen used [Protocol 5](https://github.com/enntity/sparkmodelbench/blob/98a1cad0ece8218c6ace644c77577b85cfbce779/protocol.json) and 1214.
@@ -434,9 +443,8 @@ errors reproduced and all three failing tests failed on three more runs.
 These checks do not affect the board’s score. Passing tests
 written by the same model cannot establish full correctness.
 
-To get first-visible and wall times for another run, save its
-`rigmark.json` and run this in the same directory. It prints completion counts and
-median seconds to first text and finish. Prompt details, clocks, hardware and weights vary.
+Save a run’s `rigmark.json` and run this beside it to see median seconds
+to first token, visible text and finish. Prompt details, clocks, hardware and weights vary.
 
 ```sh
 python3 -I -B - <<'PY'
@@ -447,11 +455,13 @@ with open("rigmark.json", encoding="utf-8") as data:
     groups = json.load(data)["decode"]
 for task, group in groups.items():
     runs = group["runs"]
-    visible = [row["time_to_first_visible_seconds"] for row in runs]
-    if not runs or None in visible:
-        raise SystemExit(f"{task} lacks visible output")
-    print(task, group["completion_gate"], round(median(visible), 2),
-          round(median(row["wall_seconds"] for row in runs), 2))
+    times = {}
+    for key in ("ttft_seconds", "time_to_first_visible_seconds", "wall_seconds"):
+        values = [row.get(key) for row in runs]
+        if not values or None in values:
+            raise SystemExit(f"{task} lacks {key}")
+        times[key] = round(median(values), 2)
+    print(task, group["completion_gate"], times)
 PY
 ```
 
@@ -459,7 +469,7 @@ PY
 
 ### One cable can carry two rails
 
-Nine of ten low-effort runs report two RDMA rails. Ocean’s 12 leaves
+Nine of ten low-effort runs in the 28 December snapshot report two RDMA rails. Ocean’s 12 leaves
 the rail count unspecified. Our pair uses one at MTU 1500.
 The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) maps two RDMA devices to
 one physical port. With a single `--verbs` entry, ds41-fast
@@ -472,7 +482,9 @@ buying another cable. Changing the network can interrupt serving.
 between opposite ranks on four machines. Keep two ranks directly connected.
 [artik777’s experiments](https://github.com/artik777/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/blob/083215f4fc862b3e8a467eabd38003b208002436/docs/EXPERIMENTS.md) show why buffer
 sizing needs a local sweep. On that ring, 16 MiB buffers made cold 128K
-prefill slower than 4 MiB. Those settings belong to the four-node engine.
+prefill slower than 4 MiB. The [v1.1.0 run](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-artik777-w42b-st3-tp4/entry.json)
+used a switch and four Sparks. Its [1.457 s cold 32K result](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-artik777-w42b-st3-tp4/prefill-32768.json)
+covers a different topology, checkpoint and engine.
 
 [Check packs, transfer sizes and engine guides](checkpoints.md) ·
 [Earlier reference list](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)
