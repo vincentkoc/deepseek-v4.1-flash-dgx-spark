@@ -380,6 +380,8 @@ This message confirms the probe. Use traffic counters to measure bytes.
 
 </details>
 
+<a id="native-server"></a>
+
 <details>
 <summary>Use the prebuilt ds41-fast server on two Sparks</summary>
 
@@ -747,9 +749,22 @@ you change the network.
 between opposite ranks on four machines. Keep two ranks directly connected.
 [artik777’s experiments](https://github.com/artik777/DeepSeek-V4.1-Flash-1214-4x-DGX-Spark/blob/083215f4fc862b3e8a467eabd38003b208002436/docs/EXPERIMENTS.md) show why buffer
 sizing needs a local sweep. On that ring, 16 MiB buffers made cold 128K
-prefill slower than 4 MiB. The [v1.1.0 run](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-artik777-w42b-st3-tp4/entry.json)
-used a switch and four Sparks. Its [1.457 s cold 32K result](https://github.com/enntity/sparkmodelbench/blob/b177e248c215bd1c56dc94495f16d536ff14866e/leaderboard/runs/deepseek-v41-flash-1214-artik777-w42b-st3-tp4/prefill-32768.json)
-covers a different topology, checkpoint and engine.
+prefill slower than 4 MiB.
+
+Two four-Spark runs from Spark Model Bench show why topology alone can’t
+predict speed. These are medians of three cold prompts and five code prompts.
+
+| Four-Spark setup | First token at 32K | Code tokens/s |
+| --- | ---: | ---: |
+| [artik777 v1.2.0](https://github.com/enntity/sparkmodelbench/blob/b1a1fea8ff02efbc9060209cb4bac4415c4bde00/leaderboard/runs/deepseek-v41-flash-1214-artik777-w42b-v120-tp4/CARD.md) · switch, modified W42B | 1.48 s | 173.36 |
+| [BlackfoldX v1.0.0](https://github.com/enntity/sparkmodelbench/blob/b1a1fea8ff02efbc9060209cb4bac4415c4bde00/leaderboard/runs/deepseek-v41-flash-1214-blackfoldx-v100-tp4/CARD.md) · mesh, stock 1214 weights | 1.85 s | 139.95 |
+
+One idea worth testing on two Sparks is [BlackfoldX’s routing policy](https://github.com/enntity/sparkmodelbench/blob/b1a1fea8ff02efbc9060209cb4bac4415c4bde00/leaderboard/runs/deepseek-v41-flash-1214-blackfoldx-v100-tp4/entry.json).
+During decode in layers 2–38, a batch of one keeps at least three
+experts below 65K tokens and all six from 65K onward. A batch of two
+or more keeps at least two. Test each case against six experts on
+identical prompts. Check answers as well as speed. The run’s
+log-probability test disables this shortcut.
 
 [Check packs, transfer sizes and engine guides](checkpoints.md) ·
 [Earlier reference list](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/TUNING.md)
