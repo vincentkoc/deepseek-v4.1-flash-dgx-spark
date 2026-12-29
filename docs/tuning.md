@@ -310,6 +310,16 @@ We tested [a 0.85 threshold](https://github.com/ashhart/TensorFold/blob/83b5b7f1
 It ran faster, but [all 18 prose outputs changed](results.md#expert-routing).
 The launcher offers no switch for this experiment.
 
+On a different checkpoint, RAD v0.102.0 on two Sparks reported median
+code speeds of
+[74.65 tok/s with six experts](https://github.com/enntity/sparkmodelbench/blob/fb9f0114f227e7ba0ab38466ac7e56e584fd03be/leaderboard/runs/deepseek-v41-flash-1214-rad-v01020-quality-tp2/rigmark.json)
+and [84.08 tok/s with Turbo at 0.85](https://github.com/enntity/sparkmodelbench/blob/fb9f0114f227e7ba0ab38466ac7e56e584fd03be/leaderboard/runs/deepseek-v41-flash-1214-rad-v01020-turbo-tp2/rigmark.json).
+All 15 user prompts differed even after removing the nonce. Both runs
+had partial cache hits on 12 streams. [Turbo](https://github.com/enntity/sparkmodelbench/blob/fb9f0114f227e7ba0ab38466ac7e56e584fd03be/leaderboard/runs/deepseek-v41-flash-1214-rad-v01020-turbo-tp2/entry.json)
+kept all six experts during fidelity scoring. To isolate the routing
+change, replay identical requests against empty caches and check the
+generated answers. Prompt NLL alone cannot measure this change.
+
 Check answer quality after changing prompts too. In our [stock test](results.md#exact-answers),
 asking for a shorter reply produced three wrong counts.
 
@@ -396,6 +406,14 @@ In `cluster.conf`, set `DS41_SERVE_BIN` and `DS41_LIB` to the absolute
 paths of the installed files. Keep both ranks on the same release.
 v0.20.3 uses startup protocol 28 and v0.20.2 uses 27.
 
+For a separate [v0.20.4 trial](https://github.com/knapcio/ds41-fast/releases/tag/v0.20.4),
+keep the packs and replace the server, library and scripts on both
+ranks together. [Protocol 29](https://github.com/knapcio/ds41-fast/blob/v0.20.4/docs/running.md#upgrading-to-v0204)
+cannot mix with v0.20.3. On kernel 7.0 with driver 580, compare the
+`[ds41_memory]` lines from both starts. The [page sorting change](https://github.com/knapcio/ds41-fast/blob/v0.20.4/CHANGELOG.md)
+can keep weights sorted when v0.20.3 falls back. Record cold startup
+separately from decode.
+
 Set `DS41_CUDA_LIB_DIR` to a directory with matching `libcublasLt.so.13`
 and `libcublas.so.13`. Mixing versions can crash image requests.
 [Upstream tested](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/running.md#optional-side-by-side-cuda-13579-build-ptx-9192)
@@ -454,13 +472,77 @@ For uncached prompts, set `DS41_PREFIX_PARK=0`, `DS41_PREFIX_INFLIGHT_SHARE=0`
 and `DS41_NVME_KV=0` on both ranks. Enable
 [`DS41_TP2_PROFILE_NVME=1`](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tuning.md) for diagnostics.
 Check both logs for `NVMe offload ready`, `o_direct=1` and both
-Engram layers with `uring=1`. The [drive counters](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp)
-report cumulative `cold_exp`, `cold_mib` and `nvme_wait_ms`. Separate the
-prefill and decode totals. The decode proxy logs every 4,000 internal
-requests. Its `reqs` counts neither API requests nor output tokens.
-Keep both logs through a clean shutdown. This version prints its
-[prefill summary](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429)
-when it releases the cold expert banks. A missing summary is inconclusive.
+Engram layers with `uring=1`. Save a separate log per rank through
+clean shutdown. The [prefill summary](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2675-L2693)
+has no rank field. It can be [absent after an all-hot run](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429).
+Report missing samples as inconclusive.
+
+**Decode.** Compare two `[ds41_tp2_nvme_proxy]` lines from the same
+process. The counters are cumulative. The proxy logs every 4,000
+internal requests and [again on shutdown](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L587-L594).
+Use the change in `cold_mib` to measure how much data [demand reads](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2086-L2091)
+still needed after read-ahead. `ahead_mib` measures the MiB submitted
+in advance. `ahead_hit_mib` measures how much of that data the engine
+used. Keep hits out of the read total. A hit can use data read earlier.
+
+For example, if `cold_mib` rises from 600 to 856 and `nvme_wait_ms`
+from 250 to 378, that rank needed 256 MiB during 128 ms of read wait.
+The [engine's rate calculation](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2212-L2228)
+for `eff_gbps` uses bytes per nanosecond. The interval rate is **2.10 GB/s**
+(`256 × 2²⁰ / (128 × 10⁶)`). Skip the rate if the wait delta is zero.
+For MiB per token, use the API's generated token count for that same
+interval. `reqs` counts internal requests.
+
+</details>
+
+<details>
+<summary>Test ds41-fast’s NVMe KV cache with a synthetic conversation</summary>
+
+The [optional KV tier](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/running.md#nvme-tier-optional)
+stores conversation tokens and KV state **unencrypted on both drives**.
+Keep it off for shared service and cold benchmarks. This test uses the
+native v0.20.3 server on an isolated pair. Engram and expert reads work
+without this cache.
+
+Use a fresh private directory on local NVMe at the same path on each
+Spark. Allow **96 GiB free per host** with the [defaults](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_nvme_kv_tier.hpp#L61-L78)
+(32 GiB file plus 64 GiB reserve). In the [upstream launcher](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/scripts/cluster_start.sh),
+merge these settings into the existing one-line `DS41_ENV` array in
+`cluster.conf`. Replace the example directory and any duplicate keys.
+
+```sh
+DS41_ENV=(DS41_PREFIX_PARK=1 DS41_KV_PACKED_ONLY=1 DS41_NVME_KV=1 DS41_NVME_KV_DIR=/path/to/private-test)
+```
+
+1. Look for [`nvme_kv ON` on both ranks](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/10b_nvme_kv.cuh#L201-L216).
+   The server can start even if the tier stays off.
+2. From this recipe, extract one synthetic 32K lookup from the
+   [native export](../scripts/prompts.py). Send the JSON body to
+   `/v1/chat/completions`. Expect `adfb3cbfa495` and zero cached tokens.
+   Record the time to first text.
+
+   ```sh
+   python3 -I -B scripts/prompts.py --native | python3 -I -B -c '
+   import json, sys
+   group, = (g for g in map(json.loads, sys.stdin)
+             if g["case"] == "lookup32768" and g["seed"] == 11)
+   print(json.dumps(group["requests"][0], separators=(",", ":")))
+   '
+   ```
+
+3. Give the service at least a minute idle. On each Spark check
+   `python3 scripts/nvme_kv_ctl.py status --dir /path/to/private-test`
+   from the ds41-fast checkout. Wait for the [stored entry](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/scripts/nvme_kv_ctl.py).
+4. Restart both ranks cleanly with identical weights, library and settings.
+   Send the same request before any other traffic. Require matching
+   [restore records](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/10b_nvme_kv.cuh#L890-L903)
+   on both ranks, a positive `usage.prompt_tokens_details.cached_tokens`
+   and the same answer. Report time to first text after restore separately.
+   Timing alone cannot prove a disk hit.
+
+Before returning to shared use, follow the upstream cleanup instructions
+for **only the two test directories**. Check both with `status`.
+Turning the feature off leaves stored conversations on disk.
 
 </details>
 
