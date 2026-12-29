@@ -187,11 +187,18 @@ def prepare(hosts, nic, check, prefill_4k=False):
     tables = call(leader, "pack", releases)
     copy("tables-r1", tables[1])
     print("4/4  Verify both ranks and install their launchers.", flush=True)
+    # The final reads are local to each Spark. Finish both SSH sessions
+    # before comparing assets, provisioning a key or saving the pair.
+    checks = [(dict(host=host, rank=i, network=node["network"], seal=node["seal"], **build), tables[i])
+              for i, (host, node) in enumerate(zip(hosts, nodes, strict=True))]
     ranks = []
-    for rank, (host, node) in enumerate(zip(hosts, nodes)):
-        plan = dict(host=host, rank=rank, network=node["network"], seal=node["seal"], **build)
-        result = call(host, "prepare", plan, tables[rank])
-        ranks.append(dict(home=node["home"], seal=node["seal"], **result))
+    with channels(hosts, "prepare", checks, seconds=7200) as workers:
+        for i, (node, proc) in enumerate(zip(nodes, workers, strict=True)):
+            result = read_report(proc)
+            require(isinstance(result, dict) and set(result) == {"rank", "digest", "assets"}
+                    and type(result["rank"]) is int and result["rank"] == i
+                    and re.fullmatch("[0-9a-f]{64}", result["digest"]), "invalid prepared rank")
+            ranks.append(dict(home=node["home"], seal=node["seal"], digest=result["digest"], assets=result["assets"]))
     check_rank.pair(*(dict(rank=i, assets=rank["assets"],
                            tables={f["name"]: f["sha256"] for f in tables[i] if f["name"].endswith(".bin")})
                       for i, rank in enumerate(ranks)))
@@ -263,14 +270,15 @@ def read_report(proc):
 
 
 @contextlib.contextmanager
-def channels(hosts, action, *args, seconds=1800):
+def channels(hosts, action, arguments=((True,), (False,)), *, seconds=1800):
     with pair_control.time_limit(seconds), contextlib.ExitStack() as stack:
         ranks = []
         complete = False
         try:
-            for i, host in enumerate(hosts):
-                proc = stack.enter_context(pair_control.rank_process(host, BOOT, seconds + 15))
-                proc.stdin.write(packet(host, action, [i == 0, *args]))
+            stderr = None if action == "prepare" else subprocess.DEVNULL
+            for host, args in zip(hosts, arguments, strict=True):
+                proc = stack.enter_context(pair_control.rank_process(host, BOOT, seconds + 15, stderr=stderr))
+                proc.stdin.write(packet(host, action, args))
                 proc.stdin.flush()
                 ranks.append(proc)
             yield ranks
@@ -411,7 +419,7 @@ def status(hosts, bench, repeat=1, *, offset=0):
     require(activation and len(activation["units"]) == len(hosts) and all(activation["units"]),
             "need both recorded service identities before benchmarking")
     samples = []
-    with channels(hosts, "bench", offset, repeat) as ranks:
+    with channels(hosts, "bench", [(True, offset, repeat), (False, offset, repeat)]) as ranks:
         units, health = reports(ranks, 0, activation)
         verified, lines = rank_summary(hosts, activation, units)
         print(*lines, sep="\n")

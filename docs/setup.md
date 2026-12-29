@@ -67,6 +67,36 @@ rank key and caches under `$HOME/models/deepseek-1214`. Retain the archives
 for startup verification. The controller provisions one shared rank key
 when both copies are absent. It refuses a half-provisioned pair.
 
+### Final checks on both Sparks
+
+After the last copy, each Spark reads about 293 GiB from its own drive.
+The [controller](../scripts/spark.py) now starts the two checks together.
+Each Spark still verifies the full model, [its two Engram files](#checking-the-engram-tables)
+and its compiled assets. The controller checks both replies and SSH exit
+codes before it creates a shared key or replaces `.spark/pair.json`.
+This step has a two-hour limit. If either check fails, the other Spark
+may already have installed its launcher. The previous pair record stays
+in place. Fix the reported problem and rerun `./prepare.sh` with the same
+profile.
+
+We timed two local workers on an ARM64 Mac with warm filesystem caches.
+Each worker verified four synthetic model files and two Engram tables,
+about 192 MiB per worker. The timer included starting Python, sending
+the recipes over local pipes and saving the pair record. We simulated
+the earlier build and transfers, asset checks and launcher installation.
+
+| Python | Runs per method | Serial median | Parallel median | Time saved |
+| --- | ---: | ---: | ---: | ---: |
+| 3.14.8 | 24 | 394.1 ms | 200.8 ms | 49.0% |
+| 3.12.13 | 12 | 441.0 ms | 253.8 ms | 42.4% |
+
+We warmed up each version once, then ran serial, parallel, parallel,
+serial in each block. The parallel version had a lower mean time in all 18 blocks.
+Within each test the saved record matched byte for byte. The file checks
+overlapped in 24 of 24 parallel runs on Python 3.14 and 10 of 12 on 3.12.
+Startup accounts for much of this small test. Full-size Spark timing
+will depend on each drive’s read speed.
+
 ### Checking the Engram tables
 
 Each Spark verifies its local files. The [checker](../scripts/check_rank.py)
