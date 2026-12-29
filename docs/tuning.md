@@ -296,9 +296,19 @@ environment and the stock Mia pack. Keep host and model paths local.
 ```sh
 PROFILE=quality DERISKED=0 EXPERT_TOPP="" PF_EXPERT_TOPP=0
 PARALLEL=2 CONTEXT=131072 POOL_TOKENS=262144 KV_SPLIT=0
-VISION=0 SESSIONS=0 SESSION_DISK=0 DRAFTS=1
+VISION=0 SESSIONS=0 SESSION_DISK=0 SESSION_MARKS=0 DRAFTS=1
+CED_DEVICE=0 CED_DRAFT_VALID=0
 PF_4K=1 PF_8K=0
 ```
+
+Keep `CED_DEVICE=0` for this test. [ArcFlash v1.5.0](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/scripts/config.sh#L727-L728)
+enables device replay even with sessions off. The engine
+[requires a session store](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0274-dsv41-opt-in-device-side-CED-terminal-ring-reuse-for.patch#L337-L346)
+and [accepts one or eight replay slots](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/zig/patches-upstream/0274-dsv41-opt-in-device-side-CED-terminal-ring-reuse-for.patch#L132-L136).
+Leaving replay on can stop startup with `TerminalFailed`.
+[v1.6.1](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/36bad31b8f8447598755eded3dbd400ae613ef6d/scripts/config.sh#L700-L709)
+supports two slots and skips device replay when sessions are off.
+`DRAFTS=1` keeps speculative decoding on in both versions.
 
 For the second run, change the last line to `PF_4K=0 PF_8K=1`.
 We checked the generated settings offline. The two configurations request
