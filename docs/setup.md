@@ -84,6 +84,29 @@ The test uses local processes in place of SSH and simulated API responses.
 It counts session starts during this step only. Model load time, SSH
 authentication and token throughput were outside the test.
 
+## Benchmark sessions
+
+Run `./start.sh bench --repeat 6` on an idle pair. The controller opens
+one SSH session per Spark for the run. It checks both services and the
+leader’s API before the first lookup and after each answer. Only the
+leader sends prompts. It waits for the controller before each one.
+If a check fails or a connection drops, the controller discards the
+partial run. [Compare two profiles](tuning.md#compare-two-profiles)
+with `--block 0` and `--block 1`.
+
+We counted session starts using local workers with simulated service
+and API responses. The [previous controller](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/8c8f782bd45ee9e4680292bea14d94c8937e374d/scripts/spark.py#L314-L358)
+and [current controller](../scripts/spark.py) returned the same results.
+
+| Lookups per run | Rank checks | API health checks | Previous sessions | Current sessions |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 4 | 2 | 7 | 2 |
+| 3 | 8 | 4 | 15 | 2 |
+| 6 | 14 | 7 | 27 | 2 |
+
+The benchmark still times each request on the leader. SSH setup is
+outside the measured time to first text.
+
 ## Remote clients
 
 On your controller, replace `spark-a` with the leader's SSH alias.

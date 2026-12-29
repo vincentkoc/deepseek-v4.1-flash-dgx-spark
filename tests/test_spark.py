@@ -234,11 +234,8 @@ class TwoSparks(unittest.TestCase):
         if action == "health":
             return dict(ready=True, idle=self.idle)
         self.events.append((host, action))
-        if action == "smoke":
-            self.engram = list(self.after_inference)
-        if action == "bench" and args:
-            i = int(args[0])
-            return dict(correct=True, first_text_ms=(30, 10, 20, 40, 50, 60)[i], seed=client.LOOKUPS[i][0])
+        self.assertEqual(action, "smoke")
+        self.engram = list(self.after_inference)
         return dict(correct=True)
 
     def watch_command(self, host, *args):
@@ -254,17 +251,47 @@ class TwoSparks(unittest.TestCase):
         # Exercise the real pipes, packet, watch loop and controller with
         # local workers. Stand in for systemd and the leader's loopback API.
         fixture = f"""    import node
-    assert action == "watch" and host == {host!r} and args == [{rank == 0!r}]
+    assert host == {host!r} and args[0] is {rank == 0!r}
     node.status = lambda prove=False: {proof!r} if prove else {unit!r}
     if args[0]:
         import client
         checks = iter([False] * {self.warming} + [True])
         client.health = lambda: dict(ready=next(checks), idle={self.idle})
+    if action == "bench":
+        log = Path.home() / (host + ".checks")
+        log.write_text("")
+        fault = {fault!r}
+        def trace(event):
+            with log.open("a") as out:
+                print(event, file=out)
+        def prove(journal):
+            assert journal is True
+            trace("status")
+            result = {proof!r}
+            if fault == "changed" and log.read_text().count("status") == 2:
+                result["MainPID"] = "999"
+            return result
+        node.status = prove
+        if args[0]:
+            def health():
+                trace("health")
+                return dict(ready=True, idle={self.idle} and not (fault == "busy" and log.read_text().count("lookup") == 2))
+            def bench(i):
+                trace("lookup")
+                if fault == "timeout":
+                    import signal
+                    signal.raise_signal(signal.SIGALRM)
+                if i is None:
+                    return dict(correct=True)
+                seed = 0 if fault == "seed" else client.LOOKUPS[i][0]
+                return dict(correct=True, first_text_ms=(30, 10, 20, 40, 50, 60)[i], seed=seed)
+            client.bench, client.health = bench, health
 """
         entry = {"partial": "sys.stdout.write('[')", "sequence": "print('[1, null, null]')"}
         tail = {"exit": "raise SystemExit(1)", "extra": "print('extra')"}
         code = spark.BOOT.replace("    import node\n", fixture)
-        code = code.replace("node.dispatch(host,action,args)", entry.get(fault, "node.watch(*args)"))
+        run = 'node.watch(*args) if action == "watch" else node.benchmark(*args)'
+        code = code.replace("node.dispatch(host,action,args)", entry.get(fault, run))
         home = f"import os\nos.environ['HOME'] = {str(spark.STATE)!r}\n"
         return [sys.executable, "-I", "-B", "-c", home + code + "\n" + tail.get(fault, "")]
 
@@ -343,14 +370,15 @@ class TwoSparks(unittest.TestCase):
         spark.start(HOSTS, "")
         (spark.STATE / "local.toml").write_text('leader = "spark-a"\nfollower = "spark-b"\n')
 
+        (spark.STATE / "scripts").symlink_to(spark.HERE, target_is_directory=True)
+
         def run(*options):
-            self.events.clear()
+            self.watch.reset_mock()
             with mock.patch("spark.HERE", spark.STATE / "scripts"), contextlib.redirect_stdout(io.StringIO()) as log:
                 with mock.patch.object(sys, "argv", ["spark.py", "start", "bench", *options]):
                     spark.main()
             result = json.loads(log.getvalue().splitlines()[-1])
-            for host in HOSTS:
-                self.assertEqual(self.events.count((host, "status")), 1 + len(result["samples"]))
+            self.assert_series(len(result["samples"]))
             return result
 
         first = run("--block", "0")
@@ -375,24 +403,52 @@ class TwoSparks(unittest.TestCase):
         spark.prepare(HOSTS, "", False)
         spark.start(HOSTS, "")
         for count, middle in ((3, 20), (6, 35)):
-            self.events.clear()
+            self.watch.reset_mock()
             with contextlib.redirect_stdout(io.StringIO()) as log:
                 spark.status(HOSTS, True, count)
             result = json.loads(log.getvalue().splitlines()[-1])
             self.assertEqual([s["seed"] for s in result["samples"]], [11, 19, 23, 31, 37, 47][:count])
             self.assertEqual(result["first_text_ms"], dict(min=10, median=middle, max=count * 10))
-            for host in HOSTS:
-                self.assertEqual(self.events.count((host, "status")), count + 1)
+            self.assert_series(count)
 
-        def interrupted(host, action, *args):
-            if action == "bench" and args == ("1",):
-                self.idle = False
-            return self.client(host, action, *args)
+    def assert_series(self, count):
+        self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
+        self.assertEqual((spark.STATE / "spark-a.checks").read_text().splitlines(),
+                         ["status", "health"] + ["lookup", "status", "health"] * count)
+        self.assertEqual((spark.STATE / "spark-b.checks").read_text().splitlines(), ["status"] * (count + 1))
 
-        with mock.patch("spark.client", side_effect=interrupted), contextlib.redirect_stdout(io.StringIO()) as log:
-            with self.assertRaisesRegex(ValueError, "became busy"):
-                spark.status(HOSTS, True, 3)
-        self.assertNotIn("first_text_ms", log.getvalue())
+    def test_series_stops_at_first_failure_and_discards_partial_results(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        for i, fault, sent, reason in ((0, "busy", 2, "became busy"), (0, "timeout", 1, "incomplete"),
+                                      (0, "seed", 1, "seed"), (1, "changed", 1, "replaced"),
+                                      (0, "exit", 3, "channel failed"), (1, "extra", 3, "channel failed")):
+            with self.subTest(fault=fault), contextlib.redirect_stdout(io.StringIO()) as log:
+                self.faults = {HOSTS[i]: fault}
+                with self.assertRaisesRegex(ValueError, reason):
+                    spark.status(HOSTS, True, 3)
+                self.assertNotIn("first_text_ms", log.getvalue())
+                self.assertEqual((spark.STATE / "spark-a.checks").read_text().splitlines().count("lookup"), sent)
+
+    def test_benchmark_refuses_partial_start_before_opening_ssh(self):
+        spark.save("active.json", dict(hosts=HOSTS, units=[None, ["a" * 32, "18"]]))
+        with self.assertRaisesRegex(ValueError, "both recorded"):
+            spark.status(HOSTS, True, 3)
+        self.watch.assert_not_called()
+
+    def test_benchmark_requires_an_exact_block_and_explicit_request(self):
+        for offset, count in ((0, True), (False, 3), (1, 3), (0, 7), (3, 6)):
+            with self.assertRaisesRegex(ValueError, "block"):
+                node.benchmark(True, offset, count)
+        for data in (b"", b"!", b"x"):
+            with (mock.patch("node.sys.stdin", buffer=io.BytesIO(data)),
+                  mock.patch("node.select.select", return_value=([1], [], [])),
+                  mock.patch("node.status", return_value={"ok": True}),
+                  mock.patch("client.health", return_value={}),
+                  mock.patch("client.bench") as lookup, self.assertRaisesRegex(ValueError, "responding")):
+                node.benchmark(True, 0, 3)
+            lookup.assert_not_called()
+
 
     def test_transport_or_busy_blocks_warmup(self):
         spark.prepare(HOSTS, "", False)
@@ -416,7 +472,7 @@ class TwoSparks(unittest.TestCase):
                 spark.start(HOSTS, "")
             with self.assertRaisesRegex(ValueError, "verified pair"):
                 spark.status(HOSTS, True)
-            self.assertNotIn((HOSTS[0], "bench"), self.events)
+            self.assertNotIn("lookup", (spark.STATE / "spark-a.checks").read_text())
             spark.stop(HOSTS)
 
     def test_check_and_full_cycle(self):

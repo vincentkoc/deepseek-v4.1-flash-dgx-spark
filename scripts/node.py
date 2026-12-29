@@ -9,6 +9,7 @@ import platform
 import pwd
 import re
 import select
+import signal
 import shutil
 import socket
 import subprocess
@@ -118,6 +119,35 @@ def watch(leader):
             return
         require(request == b"?", "invalid startup request")
     raise TimeoutError("startup timed out")
+
+
+def benchmark(leader, offset, count):
+    require(type(leader) is bool and type(offset) is type(count) is int
+            and (offset, count) in ((0, 1), (0, 3), (3, 3), (0, 6)), "invalid benchmark block")
+    if leader:
+        from client import bench, health
+
+    def expire(_signum, _frame):
+        raise TimeoutError("benchmark request timed out")
+
+    channel = sys.stdin.buffer
+    for step in range(count + 1):
+        unit = status(True)
+        print(json.dumps([step, unit, health() if leader and unit else None]), flush=True)
+        if step == count:
+            return
+        # EOF or a missing acknowledgement must never trigger another prompt.
+        require(select.select([channel], [], [], 240)[0] and channel.read(1) == b"?",
+                "benchmark controller stopped responding")
+        if leader:
+            previous = signal.signal(signal.SIGALRM, expire)
+            signal.alarm(145)
+            try:
+                sample = bench(None if count == 1 else offset + step)
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+            print(json.dumps([step, sample]), flush=True)
 
 
 def inspect_host(interface, leader, preparing):
@@ -262,6 +292,9 @@ def dispatch(host, action, args):
             and Path(pwd.getpwuid(1000).pw_dir) == Path.home(), "wrong Spark or user")
     if action == "watch":
         watch(*args)
+        return
+    if action == "bench":
+        benchmark(*args)
         return
     if action == "send":
         copy_release(*args, False)

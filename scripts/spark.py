@@ -25,6 +25,7 @@ import pair_control
 import rank_key
 import rank_unit
 import transfer
+from client import LOOKUPS
 from release import private, require
 from transport import ssh_command
 
@@ -84,7 +85,7 @@ def load(name, hosts):
 
 
 def packet(host, action, args):
-    names = FILES + ["client.py"] if action == "watch" and args[0] else FILES
+    names = FILES + ["client.py"] if action in ("watch", "bench") and args[0] else FILES
     files = {name: (HERE / name).read_text() for name in names}
     data = json.dumps([host, action, args, files]).encode() + b"\n"
     require(len(data) < 1 << 20, "recipe packet too large")
@@ -224,48 +225,66 @@ def stop(hosts):
     print("Both ranks stopped.")
 
 
-def verify_ranks(hosts, activation, *, startup=None, benchmark=False):
-    for i, host in enumerate(hosts):
-        unit = call(host, "status", True) if startup is None else startup[i]
+def verify_ranks(hosts, activation, units, *, startup=False, benchmark=False):
+    for i, (host, unit) in enumerate(zip(hosts, units, strict=True)):
         owned(unit, activation, i)
         require(unit["roce"] is True, f"{host} has no native RoCE evidence")
         if activation.get("prefill_4k"):
             require(unit.get("prefill") != "fallback", f"{host} fell back to 2K prefill")
             if benchmark:
                 require(unit.get("prefill") == "4k", f"{host} has no 4K workspace evidence")
-        if startup is None:
+        if not startup:
             require(unit["engram"] is True, f"{host} has no local Engram reads after inference")
 
 
-def wait_ready(hosts, activation):
-    def read(proc):
-        line = proc.stdout.readline(4096)
-        require(line.endswith(b"\n"), "incomplete startup status")
-        return json.loads(line)
+def read_report(proc):
+    line = proc.stdout.readline(4096)
+    require(line.endswith(b"\n"), "incomplete rank response")
+    return json.loads(line)
 
+
+@contextlib.contextmanager
+def channels(hosts, action, *args):
     with pair_control.time_limit(1800), contextlib.ExitStack() as stack:
         ranks = []
         for i, host in enumerate(hosts):
             proc = stack.enter_context(pair_control.rank_process(host, BOOT, 1815))
-            proc.stdin.write(packet(host, "watch", [i == 0]))
+            proc.stdin.write(packet(host, action, [i == 0, *args]))
             proc.stdin.flush()
             ranks.append(proc)
+        yield ranks
+        for proc in ranks:
+            proc.stdin.close()
+        for proc in ranks:
+            require(proc.wait(20) == 0 and not proc.stdout.read(1), "rank channel failed")
 
+
+def reports(ranks, index, activation):
+    pair = [read_report(proc) for proc in ranks]
+    for i, (step, unit, _) in enumerate(pair):
+        require(type(step) is int and step == index, "out-of-order rank status")
+        owned(unit, activation, i)
+    health = pair[0][2]
+    require(pair[1][2] is None and isinstance(health, dict) and type(health.get("ready")) is bool
+            and type(health.get("idle")) is bool, "invalid pair health")
+    return [unit for _, unit, _ in pair], health
+
+
+def advance(proc):
+    proc.stdin.write(b"?")
+    proc.stdin.flush()
+
+
+def wait_ready(hosts, activation):
+    with channels(hosts, "watch") as ranks:
         for index in range(180):
-            reports = [read(proc) for proc in ranks]
-            for i, (seq, unit, _) in enumerate(reports):
-                require(type(seq) is int and seq == index, "out-of-order startup status")
-                owned(unit, activation, i)
-            health = reports[0][2]
-            require(reports[1][2] is None and isinstance(health, dict)
-                    and type(health.get("ready")) is bool, "invalid startup health")
+            _, health = reports(ranks, index, activation)
             if health["ready"]:
-                require(health.get("idle") is True, "need an idle leader for the startup check")
+                require(health["idle"], "need an idle leader for the startup check")
                 break
             time.sleep(10)
             for proc in ranks:
-                proc.stdin.write(b"?")
-                proc.stdin.flush()
+                advance(proc)
         else:
             raise TimeoutError("ranks did not become ready in 30 minutes")
 
@@ -274,10 +293,8 @@ def wait_ready(hosts, activation):
         for proc in ranks:
             proc.stdin.write(b"!")
             proc.stdin.close()
-        proofs = [read(proc) for proc in ranks]
-        for proc in ranks:
-            require(proc.wait(20) == 0 and not proc.stdout.read(1), "startup status channel failed")
-        verify_ranks(hosts, activation, startup=proofs)
+        proofs = [read_report(proc) for proc in ranks]
+    verify_ranks(hosts, activation, proofs, startup=True)
 
 
 def start(hosts, nic):
@@ -305,18 +322,16 @@ def start(hosts, nic):
         wait_ready(hosts, activation)
         # TensorFold can open the Engram tables lazily on the first forward pass.
         require(client(hosts[0], "smoke")["correct"], "smoke test failed")
-        verify_ranks(hosts, activation)
+        verify_ranks(hosts, activation, [call(host, "status", True) for host in hosts])
         print("Ready. The leader serves http://127.0.0.1:8888/v1")
     except (Exception, KeyboardInterrupt):
         print("Startup interrupted. Check ./start.sh status before ./stop.sh.", file=sys.stderr)
         raise
 
 
-def status(hosts, bench, repeat=1, *, offset=0):
-    activation = load("active.json", hosts)
+def show_ranks(hosts, activation, units):
     verified = True
-    for i, host in enumerate(hosts):
-        unit = call(host, "status", True)
+    for i, (host, unit) in enumerate(zip(hosts, units, strict=True)):
         if unit is None:
             verified = False
             print(host, "stopped")
@@ -334,27 +349,50 @@ def status(hosts, bench, repeat=1, *, offset=0):
         else:
             verified = False
             print(host, "waiting for", "Engram reads" if unit["roce"] else "native RoCE")
-    if verified:
-        health = client(hosts[0], "health")
-        print("API", "ready" if health["ready"] else "warming or unavailable")
-    if bench:
-        require(verified and health["idle"], "need an idle, verified pair")
-        samples = []
-        for i in range(offset, offset + repeat):
-            args = () if repeat == 1 else (str(i),)
-            sample = client(hosts[0], "bench", *args)
-            require(sample["correct"] is True, "incorrect 32K response")
-            verify_ranks(hosts, activation, benchmark=True)
-            require(client(hosts[0], "health")["idle"], "pair became busy during benchmark")
+    return verified
+
+
+def status(hosts, bench, repeat=1, *, offset=0):
+    activation = load("active.json", hosts)
+    if not bench:
+        if show_ranks(hosts, activation, [call(host, "status", True) for host in hosts]):
+            health = client(hosts[0], "health")
+            print("API", "ready" if health["ready"] else "warming or unavailable")
+        return
+
+    require(activation and len(activation["units"]) == len(hosts) and all(activation["units"]),
+            "need both recorded service identities before benchmarking")
+    samples = []
+    with channels(hosts, "bench", offset, repeat) as ranks:
+        units, health = reports(ranks, 0, activation)
+        require(show_ranks(hosts, activation, units) and health["ready"] and health["idle"],
+                "need an idle, verified pair")
+        print("API ready")
+        for index in range(repeat):
+            # One lookup per acknowledgement. Sample the follower only after
+            # the response, so its journal also covers this request.
+            advance(ranks[0])
+            step, sample = read_report(ranks[0])
+            require(type(step) is int and step == index and isinstance(sample, dict)
+                    and sample.get("correct") is True, "incorrect 32K response")
+            if repeat > 1:
+                require(type(sample.get("seed")) is int and sample["seed"] == LOOKUPS[offset + index][0],
+                        "wrong benchmark seed")
+            advance(ranks[1])
+            units, health = reports(ranks, index + 1, activation)
+            verify_ranks(hosts, activation, units, benchmark=True)
+            require(health["ready"] and health["idle"], "pair became busy during benchmark")
             if activation.get("prefill_4k"):
                 sample["workspace_rows"] = 4096
             samples.append(sample)
-        if repeat == 1:
-            print(json.dumps(samples[0]))
-        else:
-            times = [s["first_text_ms"] for s in samples]
-            print(json.dumps({"samples": samples, "first_text_ms": {
-                "min": min(times), "median": median(times), "max": max(times)}}))
+
+    # Publish timings only after both channels have closed successfully.
+    if repeat == 1:
+        print(json.dumps(samples[0]))
+    else:
+        times = [s["first_text_ms"] for s in samples]
+        print(json.dumps({"samples": samples, "first_text_ms": {
+            "min": min(times), "median": median(times), "max": max(times)}}))
 
 
 def main():
