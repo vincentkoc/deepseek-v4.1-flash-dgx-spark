@@ -22,6 +22,10 @@ derived from MiaAI-Lab’s two-Spark recipe. It changes the expert count
 or extends planner coverage. The upstream projects retain their own
 notices and licenses.
 
+scripts/native_scales.patch targets the optional ds41-fast packer by
+knapcio and contributors. It batches compact scale rows with NumPy.
+The upstream MIT license is in notices/ds41-fast-MIT.txt.
+
 The Apache License, Version 2.0 in LICENSE applies to this recipe.
 Downloaded components retain their respective licenses. Consult the
 pinned projects and the model licenses before redistributing them.

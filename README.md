@@ -108,6 +108,9 @@ controller separately with the same model and engine inputs.
 - **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
   for a batch of 32 rows per layer.
+- **Native packing.** The [optional ds41-fast patch](docs/tuning.md#native-scale-packing)
+  cut median time per synthetic expert scale region from 7.77 to 0.25 ms
+  (−96.8%) on Linux ARM64. The full model pack remains untimed.
 - **Pruning.** [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves
   61.38 GiB of expert weights per checkpoint. With six routed experts per layer,
   Mia and REAP each select 2.877 GiB per token. We [verified all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia)
