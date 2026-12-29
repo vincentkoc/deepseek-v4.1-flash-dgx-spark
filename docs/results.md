@@ -568,6 +568,50 @@ changes its inode even if the contents stay the same. On each rank,
 the manifest hash and the combined size of the 44 prepared BIN files
 matched preflight. We did not hash the BIN contents in this check.
 
+<details>
+<summary>Check the prepared files across a restart</summary>
+
+On each Spark, pick the same profile and rank before and after the restart.
+Find its directory with `find "$HOME/models/deepseek-1214/cache" -type f -path '*/prepared/*/rank*/manifest.json'`.
+Set `rank_dir` to the directory containing that manifest. Use one Bash shell
+through a service restart. For a reboot, save both paths, restore the
+variables and redefine the function when you log back in.
+
+Run this on an idle Spark with no cache writer active. It reads about
+100 GiB per rank each time and warms the filesystem cache. Keep it outside
+cold-start timing.
+
+```bash
+snapshot=$(mktemp -d "$HOME/prepared-check.XXXXXXXX")
+printf '%s\n' "$snapshot"
+hash_prepared() (
+  set -eu
+  export LC_ALL=C
+  cd -- "${rank_dir:?set rank_dir first}" || exit 1
+  shopt -s nullglob dotglob
+  files=(*.bin)
+  [[ ${#files[@]} == 44 ]] || { echo "Expected 44 BIN files" >&2; exit 1; }
+  for f in manifest.json "${files[@]}"; do
+    [[ -f "$f" && ! -L "$f" ]] || exit 1
+  done
+  sha256sum -- manifest.json "${files[@]}"
+)
+hash_prepared > "${snapshot:?}/before"
+```
+
+After the same profile is ready and idle, run the function again.
+Only compare successful runs.
+
+```bash
+hash_prepared > "${snapshot:?}/after" && diff -u "$snapshot/before" "$snapshot/after"
+```
+
+An empty diff with exit status zero means the selected filenames and
+contents matched. This check cannot tell you whether the engine used
+those files. Keep the two lists private.
+
+</details>
+
 ## CPU planning time
 
 When preparing a new profile, TensorFold works out which GPU kernels
@@ -613,6 +657,32 @@ in that profile’s first run. Keep all runs in order.
 ```
 
 </details>
+
+## Building ArcFlash on a Spark
+
+We tried two serial builds of the 384-expert server with a 5 GiB
+container limit and swap disabled. The NVMe run reached `dsv41-serve`.
+Neither run produced an engine we could test.
+
+| Zig workspace | Time to stop | What stopped the build |
+| --- | ---: | --- |
+| tmpfs | 867.3 s | Docker reported an out-of-memory kill. |
+| Local NVMe | 888.4 s | The host pressure check stopped the build. Docker reported no out-of-memory kill. |
+
+We timed the remote command, including unpacking. We excluded the upload
+and host checks. On NVMe, we measured up to 4.75 GiB of container memory
+and 1.51 GiB of workspace. The last sample showed 9.08 GiB available on
+the host. Brief spikes between samples can go undetected.
+
+We stop if the ten-second average of full stalls exceeds 1% for either
+memory or I/O. We didn’t record which limit triggered. The worker
+reported that it removed the container and workspace. The independent
+SSH check failed, so we could not confirm cleanup in that run.
+
+We used [ArcFlash](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/tree/a8d74737df4cdeff7cd7095ec65791cba918db50)
+with [TensorFold](https://github.com/ashhart/TensorFold/tree/1ce28b9630b8a76c5a218bcc0b10d3fe15d7537e)
+and Zig 0.17.0 on ARM64. The server target was SM121 with `ReleaseFast`
+and `-j1`. See [the profile settings](tuning.md#other-engines-on-two-sparks).
 
 ## Packaging ds41-fast
 

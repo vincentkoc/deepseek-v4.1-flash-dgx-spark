@@ -64,6 +64,11 @@ Spark. Measure answer quality and inference speed separately.
 
 ### Where pruning saves space
 
+To keep both checkpoints, budget **335.21 GiB per Spark** before
+Engram, engines and build caches. Each checkpoint has 41 shards and
+seven support files. Their sizes total 198.33 GiB for Mia and 136.88 GiB
+for REAP on each Spark.
+
 The 256-expert pack saves **61.38 GiB** in routed backbone tensors
 alone. It keeps the draft model at 128 experts. The table counts tensor
 payloads, including scales, from all 306 headers. Values are in GiB.
