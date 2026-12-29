@@ -112,6 +112,8 @@ controller separately with the same model and engine inputs.
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
   for a batch of 32 rows per layer. For native ds41-fast, [check page sorting and
   measure expert reads](docs/tuning.md#native-expert-io) on each rank.
+  [Saved sessions](docs/tuning.md#repeated-turns) stay off. The trial recorded
+  six disk hits, but at least one reply changed.
 - **Native packing.** The [optional ds41-fast patch](docs/tuning.md#native-scale-packing)
   cut median time per synthetic expert scale region from 7.77 to 0.25 ms
   (−96.8%) on Linux ARM64. The full model pack remains untimed.
