@@ -266,6 +266,41 @@ class TwoSparks(unittest.TestCase):
             spark.status(HOSTS, True)
         spark.stop(HOSTS)
 
+    def test_blocks_reproduce_the_full_series(self):
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        (spark.STATE / "local.toml").write_text('leader = "spark-a"\nfollower = "spark-b"\n')
+
+        def run(*options):
+            self.events.clear()
+            with mock.patch("spark.HERE", spark.STATE / "scripts"), contextlib.redirect_stdout(io.StringIO()) as log:
+                with mock.patch.object(sys, "argv", ["spark.py", "start", "bench", *options]):
+                    spark.main()
+            result = json.loads(log.getvalue().splitlines()[-1])
+            for host in HOSTS:
+                self.assertEqual(self.events.count((host, "status")), 1 + len(result["samples"]))
+            return result
+
+        first = run("--block", "0")
+        last = run("--block", "1")
+        self.assertEqual(first, run("--repeat", "3"))
+        self.assertEqual(last["first_text_ms"], dict(min=40, median=50, max=60))
+        self.assertEqual(first["samples"] + last["samples"], run("--repeat", "6")["samples"])
+
+    def test_block_options_fail_before_settings(self):
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        for args in (["status", "--block", "0"], ["bench", "--block", "2"],
+                     ["bench", "--block", "1", "--repeat", "3"]):
+            with mock.patch.object(sys, "argv", ["spark.py", "start", *args]), mock.patch("spark.settings") as settings:
+                with contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(SystemExit) as error:
+                    spark.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("--block", log.getvalue())
+            settings.assert_not_called()
+
     def test_series_rechecks_pair_between_requests(self):
         spark.prepare(HOSTS, "", False)
         spark.start(HOSTS, "")
