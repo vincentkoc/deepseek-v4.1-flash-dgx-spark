@@ -18,6 +18,7 @@ import node
 import spark
 
 HOSTS = ("spark-a", "spark-b")
+PROGRAMS = [hashlib.sha256(host.encode()).hexdigest() for host in HOSTS]
 
 
 def node_info(i):
@@ -312,8 +313,8 @@ class TwoSparks(unittest.TestCase):
                 raise ValueError("already running")
             self.assertEqual(args[1], i == 0)
             if args[2] is not None:
-                self.assertEqual(args[2], str(i) * 64)
-                return {"program": str(i) * 64, **self.nodes[i]}
+                self.assertEqual(args[2], PROGRAMS[i])
+                return {"program": PROGRAMS[i], **self.nodes[i]}
             return self.nodes[i]
         if action == "build":
             flags = {"TF_DSV41_PF_4K": "1"} if args == (True,) else {}
@@ -321,10 +322,6 @@ class TwoSparks(unittest.TestCase):
         if action == "pack":
             return [[dict(name=f"engram-l{layer}-r{rank}of2.bin", sha256="c" * 64)
                      for layer in (1, 14)] for rank in (0, 1)]
-        if action == "prepare":
-            self.assertEqual(args[0]["host"], host)
-            self.assertTrue(args[1][0]["name"].endswith(f"-r{i}of2.bin"))
-            return dict(digest=str(i) * 64, assets=dict(files=8, sha256="b" * 64))
         if action == "status":
             if args == (True,) and self.units[i]:
                 return dict(self.units[i], roce=self.roce[i], engram=self.engram[i], engram_uring=i == 0)
@@ -334,7 +331,7 @@ class TwoSparks(unittest.TestCase):
     def sudo(self, host, binary, *args):
         i = HOSTS.index(host)
         if binary.endswith("systemd-run"):
-            self.assertEqual(args[-1], str(i) * 64)
+            self.assertEqual(args[-1], PROGRAMS[i])
             self.units[i] = dict(digest=args[-1], Description=args[0].split("=", 1)[1], ActiveState="active",
                                  LoadState="loaded", InvocationID=str(i + 1) * 32, MainPID=str(i + 10))
             self.events.append((host, "start"))
@@ -353,7 +350,7 @@ class TwoSparks(unittest.TestCase):
         return dict(correct=True)
 
     def watch_command(self, host, *args):
-        self.assertIn(args[2], ("1815s", "135s"))
+        self.assertIn(args[2], ("1815s", "135s", "7215s"))
         self.assertEqual(args, ("/usr/bin/timeout", "--kill-after=12s", args[2],
                                 "/usr/bin/python3", "-I", "-B", "-c", spark.BOOT, host))
         rank = HOSTS.index(host)
@@ -366,13 +363,31 @@ class TwoSparks(unittest.TestCase):
         # Exercise the real pipes, packet, watch loop and controller with
         # local workers. Stand in for systemd and the leader's loopback API.
         fixture = f"""    import node
-    assert host == {host!r} and args[0] is {rank == 0!r}
-    assert {args[2]!r} == ("135s" if action == "snapshot" else "1815s")
+    assert host == {host!r}
+    assert {args[2]!r} == {{"prepare": "7215s", "snapshot": "135s"}}.get(action, "1815s")
+    if action != "prepare":
+        assert args[0] is {rank == 0!r}
     node.socket.gethostname = lambda: host
     node.os.getuid = node.os.getgid = lambda: 1000
     node.pwd.getpwuid = lambda uid: node.SimpleNamespace(pw_dir=str(Path.home()))
     node.status = lambda prove=False: {proof!r} if prove else {unit!r}
-    if args[0]:
+    if action == "prepare":
+        def local(root, plan, files):
+            assert plan["host"] == host and plan["rank"] == {rank}
+            assert all(item["name"].endswith("-r{rank}of2.bin") for item in files)
+            if {fault!r} == "meet":
+                import time
+                (Path.home() / host).touch()
+                end = time.monotonic() + 5
+                while not (Path.home() / {HOSTS[1-rank]!r}).exists():
+                    assert time.monotonic() < end
+                    time.sleep(0.01)
+            if {fault!r} == "swap":
+                plan["rank"] = {1-rank}
+            return host.encode(), dict(files=8, sha256=("c" if {fault!r} == "assets" else "b") * 64)
+        node.rank_unit.prepare_local = local
+        node.rank_unit.publish = lambda *args: None
+    elif args[0]:
         import client
         checks = iter([False] * {self.warming} + [True])
         client.health = lambda: dict(ready=next(checks), idle={self.idle})
@@ -464,6 +479,7 @@ class TwoSparks(unittest.TestCase):
 
     def test_two_startup_channels_regardless_of_load_time(self):
         spark.prepare(HOSTS, "", False)
+        self.watch.reset_mock()
         self.warming = 20
         samples = []
         timestamps = iter((10.0, 214.23))
@@ -485,6 +501,7 @@ class TwoSparks(unittest.TestCase):
 
     def test_timeout_stops_both_checks_before_smoke(self):
         spark.prepare(HOSTS, "", False)
+        self.watch.reset_mock()
         self.warming = 1
         previous = signal.getsignal(signal.SIGALRM)
 
@@ -666,6 +683,29 @@ class TwoSparks(unittest.TestCase):
                 spark.status(HOSTS, True)
             self.assertNotIn("lookup", (spark.STATE / "spark-a.checks").read_text())
             spark.stop(HOSTS)
+
+    def test_final_checks_overlap_and_keep_rank_order(self):
+        self.faults = dict.fromkeys(HOSTS, "meet")
+        spark.prepare(HOSTS, "", False)
+        self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
+        pair = spark.load("pair.json", HOSTS)
+        self.assertEqual([rank["digest"] for rank in pair["ranks"]], PROGRAMS)
+
+    def test_prepare_keeps_previous_pair_until_both_workers_exit_cleanly(self):
+        self.nodes[0]["key"] = self.nodes[1]["key"] = False
+        saved = {"hosts": list(HOSTS), "ranks": ["prior"]}
+        spark.save("pair.json", saved)
+        for host in HOSTS:
+            for fault, reason in (("partial", "incomplete"), ("swap", "invalid prepared rank"),
+                                  ("assets", "different assets"), ("exit", "channel failed"),
+                                  ("extra", "channel failed")):
+                with self.subTest(host=host, fault=fault):
+                    self.faults = {host: fault}
+                    with self.assertRaisesRegex(ValueError, reason):
+                        spark.prepare(HOSTS, "", False)
+                    self.key.assert_not_called()
+                    self.assertEqual(spark.load("pair.json", HOSTS), saved)
+                    self.assertEqual(list(spark.STATE.iterdir()), [spark.STATE / "pair.json"])
 
     def test_check_and_full_cycle(self):
         spark.prepare(HOSTS, "", True)

@@ -304,7 +304,7 @@ def prepare(plan, expected):
     code, assets = rank_unit.prepare_local(ROOT, plan, expected)
     digest = hashlib.sha256(code).hexdigest()
     rank_unit.publish(ROOT, code, digest)
-    return dict(digest=digest, assets=assets)
+    return dict(rank=plan["rank"], digest=digest, assets=assets)
 
 
 def dispatch(host, action, args):

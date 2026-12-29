@@ -11,11 +11,11 @@ from transport import ssh_command
 
 
 @contextlib.contextmanager
-def rank_process(alias, code, seconds):
+def rank_process(alias, code, seconds, *, stderr=subprocess.DEVNULL):
     command = ssh_command(alias, "/usr/bin/timeout", "--kill-after=12s", f"{seconds}s",
                           "/usr/bin/python3", "-I", "-B", "-c", code, alias)
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+                          stderr=stderr, start_new_session=True) as proc:
         try:
             yield proc
         finally:
