@@ -93,8 +93,11 @@ controller separately with the same model and engine inputs.
 - **Long input.** The model found the right 12-character code in a
   [122,923-token prompt](docs/results.md#long-input) in one uncached test.
 - **Preparation.** With a four-CPU quota on ARM64, [4K kernel planning](docs/results.md#cpu-planning-time)
-  fell from 615.72 to 356.51 s (−42.1%). The optional [REAP check](docs/checkpoints.md#make-a-reap-copy-from-mia)
-  read 21–22% fewer bytes on scaled test data.
+  fell from 615.72 to 356.51 s (−42.1%).
+- **Pruning.** [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves
+  61.38 GiB of expert weights per checkpoint. With six routed experts per layer,
+  Mia and REAP each select 2.877 GiB per token. We [verified all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia)
+  in the smaller pack.
 
 [Results and limits](docs/results.md) · [Troubleshooting](docs/setup.md#troubleshooting) · [Upstream code and tuning](docs/tuning.md)
 

@@ -263,6 +263,9 @@ def compare_reap(known):
     probe("mia", known, True, parent)
     result = probe("reap", known, True, child)
     mapping = [retained(parent[i][0], child[i][0]) for i in range(40)]
+    # Preserve layer and retained-slot order, including original IDs above 255.
+    ids = b"".join(slot.to_bytes(2, "little") for layer in mapping for slot in layer)
+    result["mapping_sha256"] = hashlib.sha256(ids).hexdigest()
     result["matched_router_rows"] = sum(map(len, mapping))
     result["matched_experts"] = []
     for layer, slot in SAMPLES.items():

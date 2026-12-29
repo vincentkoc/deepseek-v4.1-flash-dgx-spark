@@ -1,6 +1,8 @@
 import copy
+import hashlib
 import io
 import json
+import struct
 import unittest
 from unittest.mock import patch
 
@@ -237,17 +239,25 @@ class TestPacks(unittest.TestCase):
                 if name == "mia":
                     rows[layer] = list(range(384)), lambda i: i
                 else:
-                    rows[layer] = list(range(128, 384)), lambda i: i + offset
+                    start = 127 if layer == shifted else 128
+                    rows[layer] = list(range(start, start + 256)), lambda i: i + offset
             return {}
 
         with patch.object(packs, "probe", side_effect=fixture):
-            offset = 128
+            offset, shifted = 128, 0
             report = packs.compare_reap(set())
             self.assertEqual(report["matched_router_rows"], 10240)
             self.assertEqual(report["matched_experts"], [
                 {"layer": 5, "original": 255, "retained": 127},
                 {"layer": 34, "original": 383, "retained": 255},
             ])
+            first = struct.pack("<256H", *range(127, 383))
+            rest = struct.pack("<256H", *range(128, 384))
+            self.assertEqual(report["mapping_sha256"], hashlib.sha256(first + rest * 39).hexdigest())
+            shifted = 39
+            moved = packs.compare_reap(set())
+            self.assertEqual(moved["mapping_sha256"], hashlib.sha256(rest * 39 + first).hexdigest())
+            self.assertNotEqual(moved["mapping_sha256"], report["mapping_sha256"])
             offset = 0
             with self.assertRaisesRegex(ValueError, "expert mismatch"):
                 packs.compare_reap(set())
