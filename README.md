@@ -97,9 +97,10 @@ controller separately with the same model and engine inputs.
 - **Warmup after reboot.** In a [4K test](docs/results.md#4k-warmup-after-a-reboot),
   the first correct answer arrived 172.50 s after the follower reported
   a successful start. A later access check failed.
-- **SSH sessions.** In local controller tests, [six lookups](docs/setup.md#benchmark-sessions)
-  used 2 sessions, down from 27. [Startup checks with 20 pending polls](docs/setup.md#startup-checks)
-  used 2, down from 63.
+- **SSH sessions.** In local controller tests, [startup](docs/setup.md#startup-checks)
+  used 2 sessions for preflight (down from 4) and 2 while waiting for the
+  model (down from 63 with 20 pending polls). [Six lookups](docs/setup.md#benchmark-sessions)
+  used 2, down from 27.
 - **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
   for a batch of 32 rows per layer.

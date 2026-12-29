@@ -78,6 +78,20 @@ class Transport(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 node.status()
 
+    def test_program_check_hashes_installed_bytes(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(node, "ROOT", Path(directory).resolve()):
+            digest = hashlib.sha256(b"launch").hexdigest()
+            path = node.ROOT / "runtime" / ("serve-" + digest + ".py")
+            path.parent.mkdir()
+            path.write_bytes(b"launch")
+            path.chmod(0o600)
+            self.assertEqual(node.program_hash(digest), digest)
+            path.write_bytes(b"changed")
+            self.assertEqual(node.program_hash(digest), hashlib.sha256(b"changed").hexdigest())
+            path.write_bytes(bytes(100000))
+            with self.assertRaisesRegex(ValueError, "too large"):
+                node.program_hash(digest)
+
     def test_runtime_checks_follow_first_forward(self):
         def journal(*events):
             return "\n".join("tf1214 " + json.dumps({"event": tag}) for tag in events)
@@ -200,6 +214,10 @@ class TwoSparks(unittest.TestCase):
         if action == "check":
             if self.units[i]:
                 raise ValueError("already running")
+            self.assertEqual(args[1], i == 0)
+            if args[2] is not None:
+                self.assertEqual(args[2], str(i) * 64)
+                return {"program": str(i) * 64, **self.nodes[i]}
             return self.nodes[i]
         if action == "build":
             flags = {"TF_DSV41_PF_4K": "1"} if args == (True,) else {}
@@ -215,7 +233,7 @@ class TwoSparks(unittest.TestCase):
             if args == (True,) and self.units[i]:
                 return dict(self.units[i], roce=self.roce[i], engram=self.engram[i], engram_uring=i == 0)
             return self.units[i]
-        self.assertIn(action, ("install", "verify"))
+        self.assertEqual(action, "install")
 
     def sudo(self, host, binary, *args):
         i = HOSTS.index(host)
@@ -515,6 +533,19 @@ class TwoSparks(unittest.TestCase):
                                    (HOSTS[0], "stop"), (HOSTS[1], "stop")])
         self.assertFalse((spark.STATE / "active.json").exists())
         self.assertTrue((spark.STATE / "pair.json").is_file())
+
+    def test_preflight_checks_both_programs_before_either_launch(self):
+        spark.prepare(HOSTS, "", False)
+        for i in (0, 1):
+            self.nodes[i]["program"] = "f" * 64
+            with self.assertRaisesRegex(ValueError, "rank program changed"):
+                spark.start(HOSTS, "")
+            self.admin.assert_not_called()
+            self.assertFalse((spark.STATE / "active.json").exists())
+            del self.nodes[i]["program"]
+        self.events.clear()
+        spark.start(HOSTS, "")
+        self.assertEqual(self.events[:3], [(HOSTS[0], "check"), (HOSTS[1], "check"), (HOSTS[1], "start")])
 
     def test_cable_and_partial_key_refuse_before_writes(self):
         for name, value in (("ip", "192.0.2.6"), ("key", False), ("network", ["wrong", "hca", 3])):

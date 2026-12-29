@@ -150,7 +150,15 @@ def benchmark(leader, offset, count):
             print(json.dumps([step, sample]), flush=True)
 
 
-def inspect_host(interface, leader, preparing):
+def program_hash(digest):
+    require(re.fullmatch("[a-f0-9]{64}", digest), "bad rank digest")
+    program = ROOT / "runtime" / ("serve-" + digest + ".py")
+    require(private(program).st_size < 100000, "rank program too large")
+    return sha_file(program)
+
+
+def inspect_host(interface, leader, digest):
+    preparing = digest is None
     require(sys.version_info >= (3, 11), "Python 3.11 or newer required")
     require(platform.machine() == "aarch64" and platform.system() == "Linux", "Linux arm64 required")
     require(ROOT.resolve() == ROOT and Path.home().stat().st_dev == Path("/").stat().st_dev,
@@ -172,7 +180,10 @@ def inspect_host(interface, leader, preparing):
     key = ROOT / "runtime/rank-secret"
     if os.path.lexists(key):
         require(private(key).st_size == 45 and key.stat().st_mode & 0o777 == 0o600, "rank key metadata")
-    return dict(**link(interface), home=str(Path.home()), key=key.exists(), free_gib=disk >> 30)
+    info = dict(**link(interface), home=str(Path.home()), key=key.exists(), free_gib=disk >> 30)
+    if not preparing:
+        info["program"] = program_hash(digest)
+    return info
 
 
 def build(prefill_4k):
@@ -281,12 +292,6 @@ def prepare(plan, expected):
     return dict(digest=digest, assets=assets)
 
 
-def check_program(digest):
-    require(re.fullmatch("[a-f0-9]{64}", digest), "bad rank digest")
-    program = ROOT / "runtime" / ("serve-" + digest + ".py")
-    require(private(program).st_size < 100000 and sha_file(program) == digest, "rank program changed")
-
-
 def dispatch(host, action, args):
     require(socket.gethostname() == host and os.getuid() == os.getgid() == 1000
             and Path(pwd.getpwuid(1000).pw_dir) == Path.home(), "wrong Spark or user")
@@ -300,8 +305,7 @@ def dispatch(host, action, args):
         copy_release(*args, False)
         return
     actions = {"check": inspect_host, "build": build, "receive": lambda *a: copy_release(*a, True),
-               "install": install_all, "pack": pack, "prepare": prepare, "status": status,
-               "verify": check_program}
+               "install": install_all, "pack": pack, "prepare": prepare, "status": status}
     with contextlib.redirect_stdout(sys.stderr):
         result = actions[action](*args)
     print(json.dumps(result))
