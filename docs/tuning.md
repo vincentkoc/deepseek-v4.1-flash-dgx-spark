@@ -523,14 +523,26 @@ PY
 
 ### One cable can carry two rails
 
-Nine of ten low-effort runs in the 28 December snapshot report two RDMA rails. Ocean’s 12 leaves
-the rail count unspecified. Our pair uses one at MTU 1500.
-The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md) maps two RDMA devices to
-one physical port. With a single `--verbs` entry, ds41-fast
-[uses that device twice](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/04_net_helpers.cuh#L45-L74).
-Check the two device names in each rank’s mesh log. Two copies of
-one name mean one HCA. Check port traffic on both ends before
-buying another cable. Changing the network can interrupt serving.
+Our pair uses one rail at MTU 1500. Nine of ten low-effort runs in the
+28 December snapshot report two RDMA rails. Ocean’s 12 leaves the count
+unspecified. The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md)
+shows how two RDMA devices can share one physical port.
+
+For **ds41-fast v0.20.3** over a direct cable, check both Sparks before
+you change the network.
+
+1. Run `rdma link` and `show_gids` on each host. Find the RoCE v2 row
+   for each cable address. On each host, the two rows must share a GID index.
+   The [parser](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/04_net_helpers.cuh#L45-L75)
+   uses the first index for [both devices](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/rdma_direct4.cpp#L1061-L1092).
+   For example, `hca0:3,hca1:7` selects index 3 on both. If the indices
+   differ, stop and check the address mapping before starting the engine.
+2. Look for two distinct device names in each rank’s mesh log. A single
+   `--verbs` entry repeats one device. Verify traffic on both interfaces
+   during the same transfer.
+3. The direct transport sets the [RDMA path MTU](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/rdma_direct4.cpp#L385-L495)
+   to 1,024 bytes. Raising the interface MTU alone leaves that setting
+   unchanged.
 
 [The switchless ring](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/switchless-ring.md) relays traffic
 between opposite ranks on four machines. Keep two ranks directly connected.
