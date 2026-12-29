@@ -48,15 +48,19 @@ and 259 vision keys. The [check](../scripts/inspect_pack.py) verifies
 all three projections per routed expert and compares a sample header
 against the index. On `reap`, all 40 router matrices had shape
 `[256, 5120]` and both sets of biases had shape `[256]` per layer.
-All **10,240 retained router rows** matched distinct original rows in
-layer order, including the text and vision biases. We then followed the
-mapping back to Mia. Expert 127 in layer 5 came from slot 186. Expert
-255 in layer 34 came from slot 382. All 24 sampled tensors matched in
-type, shape and bytes across the three projections.
+All **10,240 retained router rows** matched unique rows in Mia, including
+the text and vision biases. The `--lineage` check follows two of these
+matches through all three expert projections. In layer 5, slot 127 maps to
+Mia slot 186. In layer 34, slot 255 maps to Mia slot 382. All 24 sampled
+tensors matched.
 
-This sample covers two experts. We have yet to load and test this
-checkpoint on the pair. See [our runtime results](results.md) for
-the settings we measured.
+To compare the full selection, check `mapping_sha256`. We hashed the original
+Mia slot IDs in layer order, then in REAP slot order within each layer. Each
+ID uses two little-endian bytes. For the pinned releases, expect
+`c0d811a9452ec75d0b9fde3e168502add5ae87e3e7bb8b396a88175d77eb782b`.
+
+We also [verified every retained weight](#make-a-reap-copy-from-mia) on a
+Spark. Measure answer quality and inference speed separately.
 
 ### Where pruning saves space
 
@@ -184,9 +188,14 @@ router rows before writing weights. It matches each row and both
 biases to a unique original slot. For each output tensor, it then
 copies the corresponding bytes in the order the new header specifies.
 
-We checked the source offsets for all 131,017 target tensors and tested
-the copy on synthetic weights. Full data verification on the Sparks
-is pending. The script publishes `$WORK/reap/model` only after all 41
+In a separate streaming check on a Spark, we read all 41 pairs of pinned
+shards (359,757,018,836 bytes). After matching router rows and both biases
+in 120 gate tensors, we compared data type, shape and SHA-256 for all
+122,880 retained expert tensors and 8,017 other tensors. All matched.
+That covers all 131,017 tensors in the target.
+
+We tested the copy step on synthetic data. We have yet to build a full
+copy with this script. The script publishes `$WORK/reap/model` only after all 41
 shards and seven support files match the pinned hashes. It uses
 [kryat’s selection](https://huggingface.co/kryat/DeepSeek-V4.1-Flash-1214-REAP-256E-EXL3-2.9bpw/tree/3c36b03fb951ac360c862c2aeeb808341bc3e94e).
 It does not calibrate a new selection. Keep the packed Engram tables
