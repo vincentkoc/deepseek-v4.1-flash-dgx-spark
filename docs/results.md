@@ -535,6 +535,26 @@ the portable controller separately.
 
 [Full run and replay instructions](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/RESULTS.md#recalculate-the-results) · [Original numeric measurements](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/f6c2a39120878047428f9dd41ff6637f6d0c97b4/measurements/one-link.json)
 
+### 4K warmup after a reboot
+
+After both Sparks rebooted, our controller recorded a correct answer
+to `17 + 25` **172.50 s** after it recorded the follower’s start.
+Including preflight, the answer took **262.20 s**. We used one clock
+on the controller for all three events.
+
+The follower’s host check took 20.7 s. During that check, `full avg10`
+in `/proc/pressure/io` fell from 5.05% to 0.68%. Our launcher waited
+for that reading to reach 1% or less before starting the model.
+
+Both ranks reported local Engram reads. Messages and tool calls worked,
+and the model found the right value in a 5,321-token prompt.
+
+We excluded this run from the restart table. Our final access check
+reported that another inference server was busy. It counted connections
+on DeepSeek ports too, so we could not tell which server was in use.
+The test ended before we could verify both ranks again. The portable
+controller does not run this extra check.
+
 ## CPU planning time
 
 When preparing a new profile, TensorFold works out which GPU kernels
