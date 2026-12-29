@@ -113,10 +113,12 @@ with the same model and engine inputs.
   [checking both ranks together](docs/setup.md#final-checks-on-both-sparks)
   cut the median from 394.1 to 200.8 ms for a 384 MiB test.
 - **ArcFlash.** We [built both versions](docs/results.md#compiling-on-a-separate-arm64-builder)
-  in 28 min 11 s on a separate ARM64 machine. We compiled the SM121 kernels
-  once for both expert counts. [Packaging the 384-expert runtime](docs/results.md#packaging-arcflash-on-a-spark)
-  took 14.08 s on one Spark, 313.22 s including upload and checks. We
-  haven’t timed inference with this build yet.
+  in 28 min 11 s on a separate ARM64 machine, compiling the SM121 kernels
+  once. [Packaging on a Spark](docs/results.md#packaging-arcflash-on-a-spark) took
+  14.08 s for 384 experts, 313.22 s with upload and checks.
+  The [Quality 4K kernel bundle](docs/results.md#preparing-arcflash-assets)
+  took 39.19 s to build, 364.36 s including checks.
+  We haven’t timed inference with these builds yet.
 - **Native.** [Packaging ds41-fast](docs/results.md#packaging-ds41-fast)
   took 5.87 s on a Spark, 115.02 s with upload and checks.
   [Scale packing](docs/tuning.md#native-scale-packing) fell from 7.77 to
