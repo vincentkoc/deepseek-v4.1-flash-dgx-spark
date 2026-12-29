@@ -67,6 +67,28 @@ rank key and caches under `$HOME/models/deepseek-1214`. Retain the archives
 for startup verification. The controller provisions one shared rank key
 when both copies are absent. It refuses a half-provisioned pair.
 
+### Checking the Engram tables
+
+Each Spark verifies its local files. The [checker](../scripts/check_rank.py)
+validates the row ranges for layers 1 and 14 before reading either table.
+It hashes the two files in parallel and checks each header and SHA-256
+against the expected layout and manifest. A failure on either layer stops
+preparation. Repeated runs still read both files in full.
+
+We timed [the directory check](../scripts/pack_tables.py) on an ARM64 Mac
+with Python 3.15.1. Two synthetic tables had 196,608 rows each, 99 MiB
+combined with warm filesystem caches. We alternated one and two threads in
+12 ABBA blocks after one warmup each. All 48 checks returned identical
+file names, sizes and hashes with zero errors.
+
+| Table reads | Median | Range |
+| --- | ---: | ---: |
+| One at a time | 71.36 ms | 57.36–77.09 ms |
+| Both at once | 37.56 ms | 31.37–41.33 ms |
+
+The 47.4% reduction covers this local check alone. Full-size Spark
+verification depends on NVMe bandwidth. Inference uses a separate reader.
+
 ## Startup checks
 
 Before launching either rank, the controller checks each Spark and

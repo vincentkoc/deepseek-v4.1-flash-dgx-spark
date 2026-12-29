@@ -93,7 +93,9 @@ controller separately with the same model and engine inputs.
 - **Long input.** The model found the right 12-character code in a
   [122,923-token prompt](docs/results.md#long-input) in one uncached test.
 - **Preparation.** With a four-CPU quota on ARM64, [4K kernel planning](docs/results.md#cpu-planning-time)
-  fell from 615.72 to 356.51 s (−42.1%).
+  fell from 615.72 to 356.51 s (−42.1%). In a separate 99 MiB test on a Mac,
+  [checking both Engram files](docs/setup.md#checking-the-engram-tables)
+  took 37.56 ms with two threads, down from 71.36 ms.
 - **Warmup after reboot.** In a [4K test](docs/results.md#4k-warmup-after-a-reboot),
   the first correct answer arrived 172.50 s after the follower reported
   a successful start. Both ranks were still running at a later check.

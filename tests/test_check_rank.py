@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +91,45 @@ class RankTest(unittest.TestCase):
             "version": 1, "format": "dsv41-engram-manifest", "row_bytes": 264,
             "values": 256, "tables": entries}))
         return folder
+
+    @patch.dict(c.SPANS, {1: (2, 5), 14: (2, 5)})
+    def test_hashes_both_layers_concurrently_and_keeps_manifest_order(self):
+        folder = self.write_tables(0)
+        path = folder / "engram-manifest.json"
+        doc = json.loads(path.read_bytes())
+        doc["tables"].reverse()
+        path.write_text(json.dumps(doc))
+        barrier = threading.Barrier(2, timeout=5)
+        digest = c.digest
+
+        def together(*args):
+            barrier.wait()
+            return digest(*args)
+
+        with patch.object(c, "digest", together):
+            hashes = c.tables(folder, 0)
+        self.assertEqual(list(hashes.items()), [(t["file"], t["sha256"]) for t in doc["tables"]])
+
+        doc["tables"][1]["lo"] += 1
+        path.write_text(json.dumps(doc))
+        with patch.object(c, "digest") as read, self.assertRaisesRegex(ValueError, "geometry"):
+            c.tables(folder, 0)
+        read.assert_not_called()
+
+    @patch.dict(c.SPANS, {1: (2, 5), 14: (2, 5)})
+    def test_either_layer_can_reject_the_pair(self):
+        folder = self.write_tables(1)
+        for layer in (1, 14):
+            shard = folder / f"engram-l{layer}-r1of2.bin"
+            original = shard.read_bytes()
+            for offset, reason in ((0, "header"), (-1, "digest")):
+                with self.subTest(layer=layer, offset=offset):
+                    data = bytearray(original)
+                    data[offset] ^= 1
+                    shard.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, f"{reason}.*{shard.name}"):
+                        c.tables(folder, 1)
+            shard.write_bytes(original)
 
     def test_1214_span_arithmetic(self):
         # Release rows sum to the payload bytes of the two Engram tables.
