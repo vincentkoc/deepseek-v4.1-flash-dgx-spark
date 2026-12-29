@@ -67,6 +67,23 @@ rank key and caches under `$HOME/models/deepseek-1214`. Retain the archives
 for startup verification. The controller provisions one shared rank key
 when both copies are absent. It refuses a half-provisioned pair.
 
+## Startup checks
+
+While the model loads, the controller opens one read-only SSH session per
+Spark. Every ten seconds it checks both service invocations. The leader
+also checks the local API. Once the model is ready and idle, both sessions
+return evidence of native RoCE from the current launch and close before
+the first prompt. The controller has a 30-minute limit. A broken connection
+ends the check. Use `./start.sh status` to inspect the pair.
+
+In a [local test](../tests/test_spark.py), the API reported 20 pending
+checks and then readiness. The [previous loop](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/0fa0d712100b76e90bca7d0ac95952f28937be15/scripts/spark.py#L260-L274)
+requested 21 health checks and 42 rank checks over 63 separate SSH sessions.
+The [current loop](../scripts/spark.py) handled the same sequence with two.
+The test uses local processes in place of SSH and simulated API responses.
+It counts session starts during this step only. Model load time, SSH
+authentication and token throughput were outside the test.
+
 ## Remote clients
 
 On your controller, replace `spark-a` with the leader's SSH alias.

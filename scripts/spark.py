@@ -1,5 +1,6 @@
 """One controller, two independent SSH routes. All persistent state stays local to each owner."""
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import ipaddress
@@ -83,7 +84,8 @@ def load(name, hosts):
 
 
 def packet(host, action, args):
-    files = {name: (HERE / name).read_text() for name in FILES}
+    names = FILES + ["client.py"] if action == "watch" and args[0] else FILES
+    files = {name: (HERE / name).read_text() for name in names}
     data = json.dumps([host, action, args, files]).encode() + b"\n"
     require(len(data) < 1 << 20, "recipe packet too large")
     return data
@@ -222,17 +224,60 @@ def stop(hosts):
     print("Both ranks stopped.")
 
 
-def verify_ranks(hosts, activation, *, after_request, benchmark=False):
+def verify_ranks(hosts, activation, *, startup=None, benchmark=False):
     for i, host in enumerate(hosts):
-        unit = call(host, "status", True)
+        unit = call(host, "status", True) if startup is None else startup[i]
         owned(unit, activation, i)
-        require(unit["roce"], f"{host} has no native RoCE evidence")
+        require(unit["roce"] is True, f"{host} has no native RoCE evidence")
         if activation.get("prefill_4k"):
             require(unit.get("prefill") != "fallback", f"{host} fell back to 2K prefill")
             if benchmark:
                 require(unit.get("prefill") == "4k", f"{host} has no 4K workspace evidence")
-        if after_request:
-            require(unit["engram"], f"{host} has no local Engram reads after inference")
+        if startup is None:
+            require(unit["engram"] is True, f"{host} has no local Engram reads after inference")
+
+
+def wait_ready(hosts, activation):
+    def read(proc):
+        line = proc.stdout.readline(4096)
+        require(line.endswith(b"\n"), "incomplete startup status")
+        return json.loads(line)
+
+    with pair_control.time_limit(1800), contextlib.ExitStack() as stack:
+        ranks = []
+        for i, host in enumerate(hosts):
+            proc = stack.enter_context(pair_control.rank_process(host, BOOT, 1815))
+            proc.stdin.write(packet(host, "watch", [i == 0]))
+            proc.stdin.flush()
+            ranks.append(proc)
+
+        for index in range(180):
+            reports = [read(proc) for proc in ranks]
+            for i, (seq, unit, _) in enumerate(reports):
+                require(type(seq) is int and seq == index, "out-of-order startup status")
+                owned(unit, activation, i)
+            health = reports[0][2]
+            require(reports[1][2] is None and isinstance(health, dict)
+                    and type(health.get("ready")) is bool, "invalid startup health")
+            if health["ready"]:
+                require(health.get("idle") is True, "need an idle leader for the startup check")
+                break
+            time.sleep(10)
+            for proc in ranks:
+                proc.stdin.write(b"?")
+                proc.stdin.flush()
+        else:
+            raise TimeoutError("ranks did not become ready in 30 minutes")
+
+        # Journal evidence must follow readiness. Recheck both invocations
+        # and the actual SSH exits before sending the warmup prompt.
+        for proc in ranks:
+            proc.stdin.write(b"!")
+            proc.stdin.close()
+        proofs = [read(proc) for proc in ranks]
+        for proc in ranks:
+            require(proc.wait(20) == 0 and not proc.stdout.read(1), "startup status channel failed")
+        verify_ranks(hosts, activation, startup=proofs)
 
 
 def start(hosts, nic):
@@ -257,21 +302,11 @@ def start(hosts, nic):
             activation["units"][i] = owned(call(hosts[i], "status"), activation, i)
             save("active.json", activation)
         print("Waiting for both ranks. First load can take several minutes.", flush=True)
-        deadline = time.monotonic() + 1800
-        while time.monotonic() < deadline:
-            health = client(hosts[0], "health")
-            if health["ready"]:
-                require(health["idle"], "need an idle leader for the startup check")
-                verify_ranks(hosts, activation, after_request=False)
-                # TensorFold can open the Engram tables lazily on the first forward pass.
-                require(client(hosts[0], "smoke")["correct"], "smoke test failed")
-                verify_ranks(hosts, activation, after_request=True)
-                print("Ready. The leader serves http://127.0.0.1:8888/v1")
-                return
-            for i, host in enumerate(hosts):
-                owned(call(host, "status"), activation, i)
-            time.sleep(10)
-        raise TimeoutError("ranks did not become ready in 30 minutes")
+        wait_ready(hosts, activation)
+        # TensorFold can open the Engram tables lazily on the first forward pass.
+        require(client(hosts[0], "smoke")["correct"], "smoke test failed")
+        verify_ranks(hosts, activation)
+        print("Ready. The leader serves http://127.0.0.1:8888/v1")
     except (Exception, KeyboardInterrupt):
         print("Startup interrupted. Check ./start.sh status before ./stop.sh.", file=sys.stderr)
         raise
@@ -309,7 +344,7 @@ def status(hosts, bench, repeat=1, *, offset=0):
             args = () if repeat == 1 else (str(i),)
             sample = client(hosts[0], "bench", *args)
             require(sample["correct"] is True, "incorrect 32K response")
-            verify_ranks(hosts, activation, after_request=True, benchmark=True)
+            verify_ranks(hosts, activation, benchmark=True)
             require(client(hosts[0], "health")["idle"], "pair became busy during benchmark")
             if activation.get("prefill_4k"):
                 sample["workspace_rows"] = 4096

@@ -1,4 +1,4 @@
-"""Coordinate an isolated two-rank NCCL job via independent SSH routes."""
+"""Coordinate NCCL jobs and readiness checks via independent SSH routes."""
 import contextlib
 import hashlib
 import json
@@ -22,7 +22,11 @@ def rank_process(alias, code, seconds):
             if proc.poll() is None:
                 # Close just this route. The independent remote bound also covers lost SSH.
                 proc.terminate()
-                proc.wait()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 
 def receive(stream, rank, prefix=None):
@@ -59,6 +63,27 @@ def receive(stream, rank, prefix=None):
     return value
 
 
+@contextlib.contextmanager
+def time_limit(seconds):
+    def interrupt(signum, frame):
+        signal.alarm(0)
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        if signum == signal.SIGALRM:
+            raise TimeoutError("pair operation timed out")
+        raise InterruptedError("pair interrupted")
+
+    signals = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGALRM)
+    previous = {s: signal.signal(s, interrupt) for s in signals}
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
 def run_pair(leader, follower, path, digest, seconds=150):
     if leader == follower or not all(re.fullmatch("[a-z][a-z0-9-]{0,62}", h) for h in (leader, follower)):
         raise ValueError("invalid aliases")
@@ -70,16 +95,7 @@ def run_pair(leader, follower, path, digest, seconds=150):
     if not 30 <= seconds <= 7200:
         raise ValueError("invalid timeout")
 
-    def interrupt(signum, frame):
-        signal.alarm(0)
-        for sig in signals:
-            signal.signal(sig, signal.SIG_IGN)
-        raise InterruptedError("pair interrupted")
-
-    signals = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGALRM)
-    previous = {s: signal.signal(s, interrupt) for s in signals}
-    signal.alarm(seconds + 180)
-    try:
+    with time_limit(seconds + 180):
         # Forward only a fixed-size fresh communicator ID, never log it or pass it in argv.
         with rank_process(leader, code.decode(), seconds) as first:
             first.stdin.close()
@@ -111,7 +127,3 @@ def run_pair(leader, follower, path, digest, seconds=150):
                 if any(results[0].get(k) != results[1].get(k) for k in keys):
                     raise RuntimeError("different transfer batches")
                 return results
-    finally:
-        signal.alarm(0)
-        for sig, old in previous.items():
-            signal.signal(sig, old)
