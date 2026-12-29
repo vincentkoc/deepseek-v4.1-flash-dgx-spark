@@ -142,8 +142,9 @@ def lookup(seed, rows, *, paired):
 
 
 def bench(index=None):
-    seed, rows = (101, 1365) if index is None else LOOKUPS[index]
-    # Calibrate only the quick check. Changing row counts breaks a paired comparison.
+    # Seed 101 gives 32,849 tokens with the 1214 chat template. Check the
+    # live count and adjust only this quick lookup. Paired inputs stay fixed.
+    seed, rows = (101, 2374) if index is None else LOOKUPS[index]
     for _ in range(4):
         payload, expected = lookup(seed, rows, paired=index is not None)
         prompt = {k: payload[k] for k in ("model", "messages", "chat_template_kwargs")}

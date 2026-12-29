@@ -126,6 +126,26 @@ those connections to the pair.
 
 ## Benchmark sessions
 
+For one quick check, run `./start.sh bench`. The leader builds a manifest
+of 2,374 boxes and checks the token count before sending the prompt.
+If the template changes the count, the quick check can adjust the number
+of boxes. The paired tests always use fixed manifests.
+
+We replayed the [previous quick check](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/d4b0d87fd05f8ca2d8209745669353509046680a/scripts/client.py#L144-L163)
+and the [current one](../scripts/client.py) locally. We used the
+[pinned tokenizer](../scripts/weights.lock.json) with the single-user
+1214 chat template and thinking off. It reproduced all six input counts
+from the [4K comparison](results.md#4k-prefill).
+
+| Starting boxes | Token counts in order | Total request bytes sent to `/v1/tokenize` |
+| ---: | --- | ---: |
+| 1,365 | 18,868 then 32,849 | 108,983 |
+| 2,374 | 32,849 | 69,122 |
+
+Starting at the calibrated size saved one call and 36.6% of the JSON
+body bytes. The chat request matched byte for byte. This test covered
+prompt preparation only. The timer starts with the chat request.
+
 Run `./start.sh bench --repeat 6` on an idle pair. The controller opens
 one SSH session per Spark for the run. It checks both services and the
 leader’s API before the first lookup and after each answer. Only the
