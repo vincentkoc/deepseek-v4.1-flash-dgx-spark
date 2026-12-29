@@ -2,7 +2,7 @@
 
 # DeepSeek V4.1 Flash 1214 · 2× DGX Spark
 
-Serve DeepSeek from two 128 GB Sparks over one ConnectX cable, with a single OpenAI-compatible endpoint.
+Serve DeepSeek from two 128 GB Sparks over one ConnectX cable, with a single OpenAI-compatible endpoint. [See measured performance](#measured-performance).
 
 [![Python 3.11+](docs/badges/python.svg)](docs/setup.md#before-the-first-run) [![License: Apache 2.0](docs/badges/license.svg)](LICENSE) [![Sponsor on GitHub](docs/badges/sponsor.svg)](https://github.com/sponsors/vincentkoc)
 
@@ -42,8 +42,7 @@ The first load took about 9½ minutes on our pair. The controller starts the fol
 Wait for `Ready. The leader serves http://127.0.0.1:8888/v1`. After a stop or reboot, run only `./start.sh` from the same checkout.
 
 For long prompts, use `./prepare.sh --prefill-4k` at the preparation step.
-[4K prefill](docs/tuning.md#long-prompts) cut our median time to first text
-by **12.64%** at 32K.
+[Check the space needed for a second profile](docs/tuning.md#long-prompts) before switching.
 
 ## Send a request
 
@@ -67,16 +66,35 @@ Look for the Python function in `choices[0].message.content`.
 | Command | What it does |
 | --- | --- |
 | `./start.sh status` | Check both ranks and the leader’s API. |
-| `./start.sh bench` | Check a 32K lookup on an idle pair. Report the answer check, time to first text, prefill rate and total time. |
+| `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--repeat 6` for six fresh prompts and a median. |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
 | `./start.sh restart` | Restart both ranks without rebooting either host. |
 
 ## Measured performance
 
-On one 200 Gb/s link we measured **55.46 tokens/s** for one prose stream and **85.52 tokens/s total** for two. Both are medians over six warm rounds, timed from first to last text. In a separate test, the model found the correct 12-character code in a 122,923-token input.
+**4K prefill cut the wait for text by 12.64%** on uncached 32K lookups.
+Both profiles found the correct answer on all six prompts. Prose throughput
+stayed close to the default.
 
-We used our site launcher for these hardware runs. The portable scripts use the same model and engine inputs with standard OpenSSH. We tested the portable controller separately.
+| Mia profile | First text at 32K | Prefill (tokens/s) | Prose, one client (tokens/s) | Prose, two clients (total tokens/s) |
+| --- | ---: | ---: | ---: | ---: |
+| 2K default | 12.962 s | 2,541 | 55.8 | 83.4 |
+| 4K | **11.324 s** | **2,908** | 55.1 | **85.8** |
+
+[Medians over six rounds](docs/results.md#4k-prefill) on one 200 Gb/s rail,
+with full routing and DSpark enabled. Thinking was off. We timed prose from the
+first to the last text chunk. We ran these tests with our own launcher. We tested the portable
+controller separately with the same model and engine inputs.
+
+- **Code with reasoning.** With 4K prefill and low effort, [five Go prompts](docs/results.md#spark-model-bench)
+  had a median rate of 78.06 tokens/s including reasoning. Median wait
+  was 0.39 s for the first token and 46.85 s for visible code.
+- **Long input.** The model found the right 12-character code in a
+  [122,923-token prompt](docs/results.md#long-input) in one uncached test.
+- **Preparation.** With a four-CPU quota on ARM64, [4K kernel planning](docs/results.md#cpu-planning-time)
+  fell from 615.72 to 356.51 s (−42.1%). The optional [REAP check](docs/checkpoints.md#make-a-reap-copy-from-mia)
+  read 21–22% fewer bytes on scaled test data.
 
 [Results and limits](docs/results.md) · [Troubleshooting](docs/setup.md#troubleshooting) · [Upstream code and tuning](docs/tuning.md)
 

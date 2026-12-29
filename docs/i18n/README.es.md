@@ -72,7 +72,9 @@ Busca la función de Python en `choices[0].message.content`.
 
 ## Rendimiento medido
 
-Con un solo enlace de 200 Gb/s, medimos **55.46 tokens/s** al generar un solo flujo de prosa y **85.52 tokens/s en total** al generar dos. Ambas cifras son las medianas de seis rondas en caliente, cronometradas desde el primer fragmento de texto hasta el último. En una prueba independiente, el modelo encontró el código correcto de 12 caracteres en una entrada de 122,923 tokens.
+Con [lotes de 4K](../../README.md#measured-performance), la mediana del tiempo hasta el primer texto con entradas de 32K bajó de 12,962 s a **11,324 s**. En seis rondas por configuración con un solo enlace de 200 Gb/s, la generación de prosa con 4K alcanzó **55,1 tokens/s** con un cliente y **85,8 tokens/s en total** con dos.
+
+En una prueba independiente, el modelo encontró el código correcto de 12 caracteres en una entrada de 122 923 tokens.
 
 Para estas pruebas en hardware usamos el lanzador propio de nuestra instalación. Los scripts portátiles usan los mismos datos de entrada para el modelo y el motor, con la versión estándar de OpenSSH. Probamos el controlador portátil por separado.
 

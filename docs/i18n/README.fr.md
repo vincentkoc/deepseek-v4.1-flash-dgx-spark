@@ -72,7 +72,9 @@ Vous trouverez la fonction Python dans `choices[0].message.content`.
 
 ## Performances mesurées
 
-Avec une seule liaison à 200 Gb/s, nous avons mesuré **55.46 tokens/s** pour un seul flux de texte en prose et **85.52 tokens/s au total** pour deux flux. Ces deux valeurs sont les médianes de six essais à chaud, chronométrés du premier au dernier fragment de texte. Lors d’un test distinct, le modèle a retrouvé le bon code de 12 caractères dans une entrée de 122,923 tokens.
+Avec le [préremplissage par lots de 4K](../../README.md#measured-performance), le délai médian avant le premier texte pour une entrée de 32K est passé de 12,962 s à **11,324 s**. Sur une seule liaison à 200 Gb/s, nous avons mesuré en six essais par configuration un débit médian de **55,1 tokens/s** avec un client et de **85,8 tokens/s au total** avec deux clients pour la génération de texte en 4K.
+
+Lors d’un test distinct, le modèle a retrouvé le bon code de 12 caractères dans une entrée de 122 923 tokens.
 
 Pour ces essais sur le matériel, nous avons utilisé le lanceur propre à notre installation. Les scripts portables utilisent les mêmes données d’entrée pour le modèle et le moteur, avec la version standard d’OpenSSH. Nous avons testé le contrôleur portable séparément.
 
