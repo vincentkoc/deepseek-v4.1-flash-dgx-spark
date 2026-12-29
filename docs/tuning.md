@@ -346,6 +346,40 @@ This message confirms the probe. Use traffic counters to measure bytes.
 </details>
 
 <details>
+<summary>Use the prebuilt ds41-fast server on two Sparks</summary>
+
+For a direct cable, use the ARM64 server and CUDA 13.5 library from
+[ds41-fast v0.20.3](https://github.com/knapcio/ds41-fast/releases/tag/v0.20.3).
+Copy the two downloads to both Sparks. Run this in each download
+directory to check the files and install them in a new folder.
+
+```sh
+(
+  set -eu
+  sha256sum -c - <<'SUMS'
+98d236c2e739a2a7a93e9b3f4cf7ab6c278aa438b275d59a2a30ac91518b6ad7  ds41-serve-v0.20.3-linux-arm64
+7e3229bbb56fbac7f5dbe13fb57c165b7d5e0868babbb424bb2a23b6a82b085f  libds41_fast-v0.20.3-sm121a-cuda135.so
+SUMS
+  mkdir -m 700 ds41-v0.20.3
+  install -m 755 ds41-serve-v0.20.3-linux-arm64 ds41-v0.20.3/ds41-serve
+  install -m 644 libds41_fast-v0.20.3-sm121a-cuda135.so ds41-v0.20.3/libds41_fast.so
+)
+```
+
+Use the [matching launcher scripts](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694/scripts).
+In `cluster.conf`, set `DS41_SERVE_BIN` and `DS41_LIB` to the absolute
+paths of the installed files. Keep both ranks on the same release.
+v0.20.3 uses startup protocol 28 and v0.20.2 uses 27.
+
+Set `DS41_CUDA_LIB_DIR` to a directory with matching `libcublasLt.so.13`
+and `libcublas.so.13`. Mixing versions can crash image requests.
+[Upstream tested](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/running.md#optional-side-by-side-cuda-13579-build-ptx-9192)
+13.1.1.3 and 13.11.0.59. If using 13.11.0.59, keep it separate
+from system CUDA and off `LD_LIBRARY_PATH`.
+
+</details>
+
+<details>
 <summary>Check a native ds41-fast pack and measure cold reads</summary>
 
 Use [the TP2 packer](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md#pack-the-model) in a separate
