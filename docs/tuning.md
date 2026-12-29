@@ -422,6 +422,51 @@ from system CUDA and off `LD_LIBRARY_PATH`.
 
 </details>
 
+<a id="native-scale-packing"></a>
+
+<details>
+<summary>Speed up compact expert packing in ds41-fast</summary>
+
+The [optional patch](../scripts/native_scales.patch) uses NumPy to encode
+all rows in a scale table together. A TP2 expert has 7,424 rows. Rows with
+a range above three still go into the original wide pool, in order.
+TensorFold preparation is unchanged.
+
+Use a clean [ds41-fast v0.20.3 checkout](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694).
+Set `RECIPE` to the absolute path of this recipe. Run the following from
+the ds41-fast root with NumPy installed. No weights are needed for the check.
+
+```sh
+(
+  set -eu
+  patch="$RECIPE/scripts/native_scales.patch"
+  echo 'a9223a6d9fe95b5c88e67246d61fb8c663d2a93b4b24a578b2426aede0a8755a  pack/pack_model_1214.py' | sha256sum -c -
+  git apply --check "$patch"
+  git apply "$patch"
+  echo '5757a589a852d36277ffd371692924f62968fa87c8b127b1205b5dad97c3239f  pack/pack_model_1214.py' | sha256sum -c -
+  python3 -B pack/check_compact_scales.py
+)
+```
+
+The check compares every byte with the scalar encoder and decodes back to
+the input. If it passes, pack as usual. To undo the change, run
+`git apply -R "$RECIPE/scripts/native_scales.patch"` in the same checkout.
+
+| Synthetic TP2 input | Scalar median | NumPy median |
+| --- | ---: | ---: |
+| 184 wide rows | 7.7703 ms | 0.2465 ms |
+| All narrow | 7.8961 ms | 0.2159 ms |
+| 64 bytes left in the wide pool | 8.1096 ms | 0.2730 ms |
+| 184 wide rows, new seeds | 7.9860 ms | 0.2531 ms |
+
+We used a Linux ARM64 container with a two-CPU limit, Python 3.11.2 and
+NumPy 2.1.0. Each seed ran scalar, NumPy, NumPy, scalar after a warmup.
+The mixed sets used 12 seeds each and the other sets used six each.
+Each timing covers one 200,704-byte scale region in memory. Full checkpoint
+packing, SSD I/O and inference were outside the timer.
+
+</details>
+
 <details>
 <summary>Check a native ds41-fast pack and measure cold reads</summary>
 

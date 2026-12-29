@@ -1,0 +1,87 @@
+--- a/pack/pack_model_1214.py
++++ b/pack/pack_model_1214.py
+@@ -281,4 +281,27 @@
+     """Rows of `blocks` UE8M0 scales -> [row minimum, 2-bit deltas]. Wider rows go to `pool`, see
+     include/ds41_tp2_compact_slot.hpp."""
++    if _HAS_NUMPY and np is not None and blocks in (36, 160) and len(raw) % blocks == 0:
++        rows = np.frombuffer(raw, dtype=np.uint8).reshape(-1, blocks)
++        bases = rows.min(axis=1)
++        wide = np.flatnonzero(rows.max(axis=1) - bases > 3)
++        offset = len(pool) // 4
++        # Let the scalar path handle a pool offset that cannot fit the format.
++        if not wide.size or offset + (wide.size - 1) * (blocks // 4) <= 0xFFFF:
++            out = np.empty((len(rows), 1 + blocks // 4), dtype=np.uint8)
++            out[:, 0] = bases
++            deltas = rows - bases[:, None]
++            # For four deltas in 0..3, the high byte is a + 4b + 16c + 64d.
++            # No lower byte can carry. Wide rows are replaced in full below.
++            out[:, 1:] = (deltas.view("<u4") * np.uint32(0x01041040)) >> 24
++            if wide.size:
++                offsets = offset + np.arange(wide.size, dtype=np.uint32) * (blocks // 4)
++                out[wide, :] = 0
++                out[wide, 0] = 0xFF
++                out[wide, 1] = 1
++                out[wide, 2] = offsets & 255
++                out[wide, 3] = offsets >> 8
++                pool.extend(rows[wide].tobytes())
++            return bytearray(out)
++
+     n_rows, row_bytes = len(raw) // blocks, 1 + blocks // 4
+     bases = bytearray(n_rows)
+--- /dev/null
++++ b/pack/check_compact_scales.py
+@@ -0,0 +1,54 @@
++"""Check the optional NumPy encoder against ds41-fast without model files."""
++
++from statistics import median
++from time import perf_counter_ns
++
++import pack_model_1214 as pack
++
++
++def scales(layout, counts, seed):
++    rng = pack.np.random.default_rng(seed)
++    for field, blocks, count in zip(("s1_bytes", "s3_bytes", "s2_bytes"), (160, 160, 36), counts):
++        n = layout[field] // blocks
++        base = rng.integers(0, 253, (n, 1), dtype="u1")
++        rows = base + rng.integers(0, 4, (n, blocks), dtype="u1")
++        rows[:3] = pack.np.array([0, 255, 127], dtype="u1")[:, None]
++        wide = rng.choice(n, count, replace=False)
++        rows[wide, 0] = 0
++        rows[wide, -1] = 255
++        yield rows.tobytes()
++
++
++def compare(width, counts, seeds):
++    layout = pack.compute_experts_bin_layout(5120, width, compact=True)
++    samples = {False: [], True: []}
++    try:
++        for seed in seeds:
++            raw = tuple(scales(layout, counts, seed))
++            pack._HAS_NUMPY = False
++            expected = pack.pack_expert_scales(*raw, layout)
++            pack._HAS_NUMPY = True
++            encoded = pack.pack_expert_scales(*raw, layout)
++            if encoded != expected or pack.unpack_expert_scales(encoded, layout) != raw:
++                raise ValueError("scale region or round trip differs")
++            for enabled in (False, True, True, False):
++                pack._HAS_NUMPY = enabled
++                start = perf_counter_ns()
++                value = pack.pack_expert_scales(*raw, layout)
++                samples[enabled].append((perf_counter_ns() - start) / 1e6)
++                if value != expected:
++                    raise ValueError("scale region changed during timing")
++    finally:
++        pack._HAS_NUMPY = True
++    print(f"width {width}  wide rows {counts}  first seed {seeds[0]}  "
++          f"scalar {median(samples[False]):.4f} ms  NumPy {median(samples[True]):.4f} ms  (medians)")
++
++
++if __name__ == "__main__":
++    if not pack._HAS_NUMPY:
++        raise SystemExit("Install NumPy in the packing environment first.")
++    compare(1152, (27, 33, 124), range(97, 109))
++    compare(1152, (0, 0, 0), range(109, 115))
++    compare(1152, (135, 115, 416), range(115, 121))
++    compare(1152, (27, 33, 124), range(301, 313))
++    compare(2304, (270, 230, 832), range(121, 123))
