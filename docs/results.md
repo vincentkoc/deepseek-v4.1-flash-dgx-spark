@@ -613,3 +613,25 @@ in that profile’s first run. Keep all runs in order.
 ```
 
 </details>
+
+## Packaging ds41-fast
+
+On one DGX Spark we packaged an ARM64 server built from
+[ds41-fast v0.20.3](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694)
+with the [CUDA 13.5 release library](https://github.com/knapcio/ds41-fast/releases/tag/v0.20.3)
+for SM121a. Both files were ready before timing started.
+
+| Step | One run |
+| --- | ---: |
+| Upload the 42,086,400-byte input | 3.87 s |
+| Run the packaging command over SSH | 5.87 s |
+| Start to finish, including both steps and checks on both Sparks | 115.02 s |
+
+The output archive was 42,079,393 bytes. We verified its contents and
+checked that the existing service still responded. We timed packaging and checks
+only. Compilation and GPU inference were outside this run.
+
+The [two-Spark setup guide](tuning.md#native-server) uses the release
+server for convenience. Our server was built separately at the same
+revision and has a different checksum. Use the checksums in the guide
+for those downloads.
