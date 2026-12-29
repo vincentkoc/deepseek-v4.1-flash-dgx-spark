@@ -28,13 +28,28 @@ A short startup request can leave the 4K workspace pending. The
 benchmark checks that both GPUs allocated it and reports `workspace_rows`
 when both succeed.
 
-For a comparison, warm up with `./start.sh bench` and then run
-`./start.sh bench --repeat 6` on each configuration. This uses six
-different 32K manifests in a fixed order. Use `--repeat 3` for a quick
-check on the first three. The final JSON includes every sample and the
+After warmup, run `./start.sh bench --repeat 6` for six different 32K
+manifests in a fixed order. The final JSON includes every sample and the
 minimum, median and maximum time to first text in milliseconds. A wrong
 answer, cache hit, busy pair or failed rank check cancels the series.
-Compare the same seeds on an idle pair. This measures retrieval latency.
+
+### Compare two profiles
+
+Run the first three lookups on A then B. Reverse the order for the last
+three so each profile goes first once. Use an idle pair, keep the clocks
+and model fixed and warm up with `./start.sh bench` after each start.
+
+| Step | Profile | Command | Seeds |
+| --- | --- | --- | --- |
+| 1 | A | `./start.sh bench --block 0` | 11, 19, 23 |
+| 2 | B | `./start.sh bench --block 0` | 11, 19, 23 |
+| 3 | B, still running | `./start.sh bench --block 1` | 31, 37, 47 |
+| 4 | A, restored | `./start.sh bench --block 1` | 31, 37, 47 |
+
+Block 0 is the same as `--repeat 3`. For each profile, take the median of
+all six `samples[].first_text_ms` values. Averaging the two block medians
+can give a different answer. These are the [engine comparison prompts](results.md#4k-prefill).
+They use fresh manifests with the same seeds as the original 4K test.
 
 <details>
 <summary>Use the same six prompts with another engine</summary>

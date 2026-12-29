@@ -277,7 +277,7 @@ def start(hosts, nic):
         raise
 
 
-def status(hosts, bench, repeat=1):
+def status(hosts, bench, repeat=1, *, offset=0):
     activation = load("active.json", hosts)
     verified = True
     for i, host in enumerate(hosts):
@@ -305,7 +305,7 @@ def status(hosts, bench, repeat=1):
     if bench:
         require(verified and health["idle"], "need an idle, verified pair")
         samples = []
-        for i in range(repeat):
+        for i in range(offset, offset + repeat):
             args = () if repeat == 1 else (str(i),)
             sample = client(hosts[0], "bench", *args)
             require(sample["correct"] is True, "incorrect 32K response")
@@ -335,12 +335,15 @@ def main():
     launch.add_argument("mode", nargs="?", choices=("status", "restart", "bench"),
                         help="Check both ranks and the API (status), restart an idle pair (restart) "
                              "or time uncached 32K lookups (bench).")
-    launch.add_argument("--repeat", type=int, choices=(3, 6),
+    series = launch.add_mutually_exclusive_group()
+    series.add_argument("--repeat", type=int, choices=(3, 6),
                         help="bench only, time three or six distinct 32K lookups and report the median")
+    series.add_argument("--block", type=int, choices=(0, 1),
+                        help="bench only, run the first (0) or last (1) three lookups from the six-prompt series")
     commands.add_parser("stop", prog="./stop.sh", description="Stop an idle pair, leader first.")
     args = parser.parse_args()
-    if args.action == "start" and args.repeat and args.mode != "bench":
-        launch.error("--repeat requires bench")
+    if args.action == "start" and args.mode != "bench" and (args.repeat or args.block is not None):
+        launch.error("--repeat and --block require bench")
     path = HERE.parent / "local.toml"
     require(path.is_file(), "copy scripts/local.example.toml to local.toml and set both hosts")
     hosts, nic = settings(path)
@@ -354,7 +357,10 @@ def main():
         elif args.action == "stop":
             stop(hosts)
         elif args.mode in ("status", "bench"):
-            status(hosts, args.mode == "bench", args.repeat or 1)
+            if args.block is None:
+                status(hosts, args.mode == "bench", args.repeat or 1)
+            else:
+                status(hosts, True, 3, offset=3 * args.block)
         else:
             if args.mode == "restart":
                 stop(hosts)
