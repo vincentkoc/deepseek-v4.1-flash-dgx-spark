@@ -112,8 +112,9 @@ with the same model and engine inputs.
   fell from 615.72 to 356.51 s on ARM64 with a four-CPU quota. On a Mac,
   [checking both ranks together](docs/setup.md#final-checks-on-both-sparks)
   cut the median from 394.1 to 200.8 ms for a 384 MiB test.
-- **ArcFlash.** With a 5 GiB limit, [both 384-expert builds](docs/results.md#building-arcflash-on-a-spark)
-  stopped before inference. The NVMe run hit the host pressure limit.
+- **ArcFlash.** We [built both versions](docs/results.md#compiling-on-a-separate-arm64-builder)
+  in 28 min 11 s on a separate ARM64 machine. We compiled the SM121 kernels
+  once and reused them for both 384 and 256 experts. We haven’t timed inference with these binaries.
 - **Native.** [Packaging ds41-fast](docs/results.md#packaging-ds41-fast)
   took 5.87 s on a Spark, 115.02 s with upload and checks.
   [Scale packing](docs/tuning.md#native-scale-packing) fell from 7.77 to

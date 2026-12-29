@@ -684,6 +684,60 @@ with [TensorFold](https://github.com/ashhart/TensorFold/tree/1ce28b9630b8a76c5a2
 and Zig 0.17.0 on ARM64. The server target was SM121 with `ReleaseFast`
 and `-j1`. See [the profile settings](tuning.md#other-engines-on-two-sparks).
 
+### Compiling on a separate ARM64 builder
+
+Our first build hit the 8 GiB container limit during `dsv41-serve`
+after 1163.7 s. The container reported two out-of-memory kills.
+We then [built the SM121 kernels separately](checkpoints.md#build-the-arm64-binaries-away-from-the-sparks),
+compiled the follower before the server and stripped debug info.
+We also raised the memory limit for the programs to 9.25 GiB.
+We changed these settings together, so we can’t isolate their effects.
+
+| Stage | Wall time | Peak container memory | Largest workspace sample |
+| --- | ---: | ---: | ---: |
+| SM121 kernels | 869.7 s | 3.60 GiB | 1.58 GiB |
+| 384 experts, kernels ready | 438.8 s | 8.32 GiB | 1.48 GiB |
+| 256 experts, kernels ready | 382.3 s | 8.24 GiB | 1.48 GiB |
+
+We summed the time from launch to removal for each Linux ARM64
+container, including transfer and checks. Downloads and time between
+runs are excluded. The build containers had a three-CPU quota, no swap
+and a 3,968 MiB workspace budget on tmpfs. Workspace files counted
+toward memory usage. We used an 8 GiB limit and `-j2` for the kernels,
+then `-j1` for the programs.
+
+The 384-expert build took 433.6 s. Its first archive included
+`tf-dsv41-loop-check`, an extra tool for the build host. The archive
+failed our five-program check. The row includes another 5.1 s to
+set the tool aside, verify the remaining files and repack them.
+All five programs remained byte-identical. We set the tool aside
+before packaging the 256-expert build.
+
+We checked 244 nonempty CUDA files for SM121 or SM121a code and the
+mailbox image for SM121. The two Volta-only entries were empty as
+expected. Each final archive contains five ARM64 executables targeting
+glibc 2.28. We ran the token-map generator for Mia, Plus-Ten and REAP.
+The lookup tables matched across all 129,280 input IDs and 99,092 keys.
+The files still carry separate hashes for each model configuration.
+
+Both TensorFold config readers accepted Mia and Plus-Ten at 384 experts
+and REAP at 256. They rejected the opposite expert counts. These CPU
+checks used the configs and tokenizer without loading the weights.
+We still need to package the runtime, finish the ahead-of-time (AOT)
+kernels and check answers on the GPUs.
+
+### Do the four profiles need different Triton kernels?
+
+The saved CPU plans for [Quality 4K, Quality 8K, Turbo and REAP](tuning.md#other-engines-on-two-sparks)
+each requested the same 106 variants on each rank. We compared the
+function, constants and runtime parameters in all eight plans. Across
+the 4,096- and 8,064-row plans, 66 variants had different launch counts.
+
+[The compiler](https://github.com/jayleaton/deepseek-v41-tensorfold-spark/blob/c2ff5c723979b258dd40dbbc8177d19b2911ee45/engine/zig/tools/zig/triton_fill.py#L544-L583)
+can skip a variant already present in its output. Matching requests
+alone don’t prove that the compiled files are interchangeable.
+Keep the rank reports and verify kernel coverage for each profile.
+
 ## Packaging ds41-fast
 
 On one DGX Spark we packaged an ARM64 server built from

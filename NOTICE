@@ -22,6 +22,12 @@ derived from MiaAI-Lab’s two-Spark recipe. It changes the expert count
 or extends planner coverage. The upstream projects retain their own
 notices and licenses.
 
+scripts/arc_arm64.patch changes the TensorFold build after applying
+ArcFlash's patches. It targets baseline ARM64 for the CPU helpers,
+preserves the SM121 check with prebuilt kernels and orders the server
+builds to limit memory use. The patch adds stripping support for the
+server and follower and strips the planner.
+
 scripts/native_scales.patch targets the optional ds41-fast packer by
 knapcio and contributors. It batches compact scale rows with NumPy.
 The upstream MIT license is in notices/ds41-fast-MIT.txt.
