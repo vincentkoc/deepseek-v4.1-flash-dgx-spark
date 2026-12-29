@@ -66,7 +66,7 @@ Look for the Python function in `choices[0].message.content`.
 | Command | What it does |
 | --- | --- |
 | `./start.sh status` | Check both ranks, the Engram reader and the leader’s API. |
-| `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--repeat 6` for a median or [compare two profiles in blocks](docs/tuning.md#compare-two-profiles). |
+| `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--repeat 6` for a median or [compare saved blocks offline](docs/tuning.md#compare-two-profiles). |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
 | `./start.sh restart` | Restart both ranks without rebooting either host. |
