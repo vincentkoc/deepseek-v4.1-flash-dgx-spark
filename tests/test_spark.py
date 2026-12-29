@@ -179,6 +179,10 @@ class Transport(unittest.TestCase):
 
     def test_health_requires_explicit_idle(self):
         for live, idle in (({}, False), (dict(connections=1, waiting=0), False),
+                           (dict(connections=0, waiting=1), False),
+                           (dict(connections=False, waiting=0), False),
+                           (dict(connections=0, waiting=0.0), False),
+                           (dict(connections=0, waiting=0, failure="unhealthy"), False),
                            (dict(connections=0, waiting=0), True)):
             responses = [dict(status="ok", live=live), dict(data=[dict(id=client.MODEL)])]
             with mock.patch("client.api", side_effect=responses):
@@ -306,7 +310,8 @@ class TwoSparks(unittest.TestCase):
         return dict(correct=True)
 
     def watch_command(self, host, *args):
-        self.assertEqual(args, ("/usr/bin/timeout", "--kill-after=12s", "1815s",
+        self.assertIn(args[2], ("1815s", "135s"))
+        self.assertEqual(args, ("/usr/bin/timeout", "--kill-after=12s", args[2],
                                 "/usr/bin/python3", "-I", "-B", "-c", spark.BOOT, host))
         rank = HOSTS.index(host)
         fault = self.faults.get(host)
@@ -319,11 +324,20 @@ class TwoSparks(unittest.TestCase):
         # local workers. Stand in for systemd and the leader's loopback API.
         fixture = f"""    import node
     assert host == {host!r} and args[0] is {rank == 0!r}
+    assert {args[2]!r} == ("135s" if action == "snapshot" else "1815s")
+    node.socket.gethostname = lambda: host
+    node.os.getuid = node.os.getgid = lambda: 1000
+    node.pwd.getpwuid = lambda uid: node.SimpleNamespace(pw_dir=str(Path.home()))
     node.status = lambda prove=False: {proof!r} if prove else {unit!r}
     if args[0]:
         import client
         checks = iter([False] * {self.warming} + [True])
         client.health = lambda: dict(ready=next(checks), idle={self.idle})
+    if action == "snapshot" and args[0]:
+        def summary():
+            (Path.home() / "health.check").touch(exist_ok=False)
+            return dict(ready=not {self.warming}, idle={self.idle}) if {fault!r} != "bad-health" else dict(ready=True)
+        client.health = summary
     if action == "bench":
         log = Path.home() / (host + ".checks")
         log.write_text("")
@@ -357,10 +371,53 @@ class TwoSparks(unittest.TestCase):
         entry = {"partial": "sys.stdout.write('[')", "sequence": "print('[1, null, null]')"}
         tail = {"exit": "raise SystemExit(1)", "extra": "print('extra')"}
         code = spark.BOOT.replace("    import node\n", fixture)
-        run = 'node.watch(*args) if action == "watch" else node.benchmark(*args)'
-        code = code.replace("node.dispatch(host,action,args)", entry.get(fault, run))
+        if fault in entry:
+            code = code.replace("node.dispatch(host,action,args)", entry[fault])
         home = f"import os\nos.environ['HOME'] = {str(spark.STATE)!r}\n"
         return [sys.executable, "-I", "-B", "-c", home + code + "\n" + tail.get(fault, "")]
+
+    def test_status_uses_only_two_connections_and_reports_idle(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        for self.warming, self.idle, detail in ((0, True, "ready, idle"), (0, False, "ready, idle unconfirmed"),
+                                               (1, False, "warming or unavailable")):
+            self.watch.reset_mock()
+            with contextlib.redirect_stdout(io.StringIO()) as log, mock.patch("spark.client") as separate:
+                spark.status(HOSTS, False)
+            separate.assert_not_called()
+            self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
+            self.assertEqual(log.getvalue().splitlines()[-1], "API " + detail)
+            (spark.STATE / "health.check").unlink()
+
+    def test_status_skips_api_for_an_incomplete_pair(self):
+        spark.prepare(HOSTS, "", False)
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            spark.status(HOSTS, False)
+        self.assertEqual(log.getvalue(), "spark-a stopped\nspark-b stopped\n")
+        spark.start(HOSTS, "")
+        self.engram[1] = False
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            spark.status(HOSTS, False)
+        self.assertIn("spark-b waiting for Engram reads", log.getvalue())
+        self.assertNotIn("API", log.getvalue())
+        self.assertFalse((spark.STATE / "health.check").exists())
+
+    def test_status_rejects_partial_or_untrusted_results(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        for rank, fault, reason in ((1, "replaced", "replaced"), (0, "partial", "incomplete"),
+                                    (0, "bad-health", "pair health"), (1, "extra", "channel failed"),
+                                    (0, "exit", "channel failed")):
+            with self.subTest(fault=fault), contextlib.redirect_stdout(io.StringIO()) as log:
+                self.faults = {HOSTS[rank]: fault}
+                with self.assertRaisesRegex(ValueError, reason):
+                    spark.status(HOSTS, False)
+                self.assertEqual(log.getvalue(), "")
+                check = spark.STATE / "health.check"
+                if fault in ("replaced", "partial"):
+                    self.assertFalse(check.exists())
+                check.unlink(missing_ok=True)
+                self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
 
     def test_two_startup_channels_regardless_of_load_time(self):
         spark.prepare(HOSTS, "", False)
@@ -410,6 +467,7 @@ class TwoSparks(unittest.TestCase):
                     with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, reason):
                         spark.start(HOSTS, "")
                     self.assertNotIn((HOSTS[0], "smoke"), self.events)
+                    self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
                     spark.stop(HOSTS)
 
     def test_open_tables_on_first_inference(self):
@@ -506,6 +564,7 @@ class TwoSparks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     spark.status(HOSTS, True, 3)
                 self.assertNotIn("first_text_ms", log.getvalue())
+                self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
                 self.assertEqual((spark.STATE / "spark-a.checks").read_text().splitlines().count("lookup"), sent)
 
     def test_benchmark_refuses_partial_start_before_opening_ssh(self):
