@@ -180,6 +180,16 @@ class Transport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 client.read_seal([extra] + chunks + [usage(), done], "testseal", 32800, 1)
 
+    def test_quick_bench_starts_with_the_calibrated_prompt(self):
+        with mock.patch("client.api", side_effect=[{"count": 32849}, {"correct": True}]) as api:
+            client.bench()
+        check, generate = api.call_args_list
+        self.assertEqual([check.args[0], generate.args[0]], ["/v1/tokenize", "/v1/chat/completions"])
+        expected, answer = client.lookup(101, 2374, paired=False)
+        self.assertEqual(check.args[1]["messages"], expected["messages"])
+        self.assertEqual(generate.args[1], expected)
+        self.assertEqual(generate.kwargs["seal"], (answer, 32849))
+
     def test_bench_uses_tokenizer_before_generation(self):
         with mock.patch("client.api", side_effect=[{"count": 28000}, {"count": 32806}, {"correct": True}]) as api:
             self.assertTrue(client.bench()["correct"])

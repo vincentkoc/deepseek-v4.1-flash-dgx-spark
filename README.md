@@ -97,11 +97,10 @@ controller separately with the same model and engine inputs.
 - **Warmup after reboot.** In a [4K test](docs/results.md#4k-warmup-after-a-reboot),
   the first correct answer arrived 172.50 s after the follower reported
   a successful start. A later access check failed.
-- **SSH sessions.** In local controller tests, [startup](docs/setup.md#startup-checks)
-  used 2 sessions for preflight (down from 4) and 2 while waiting for the
-  model (down from 63 with 20 pending polls). [Six lookups](docs/setup.md#benchmark-sessions)
-  used 2, down from 27. [Status on a running pair](docs/setup.md#check-a-running-pair)
-  used 2, down from 3. Compressing the recipe cut preflight input by 66.6%.
+- **Controller.** Local tests used 2 SSH sessions for [20 pending polls](docs/setup.md#startup-checks)
+  (down from 63) and 2 for [six lookups](docs/setup.md#benchmark-sessions)
+  (down from 27). Compression cut preflight input by 66.6%. The quick 32K
+  check used one tokenizer call instead of two for the same chat request.
 - **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
   for a batch of 32 rows per layer.
