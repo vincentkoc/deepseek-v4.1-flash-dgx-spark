@@ -77,6 +77,8 @@ class NativeTest(unittest.TestCase):
         labels = {"tp: rank 0 of 2 up (roce, NCCL 23207, fail-fast on)": "tp-roce",
                   "NET/IB : Using [0]hca0:1/RoCE": "native-adapter",
                   "engram: rows from /example/tables-r0 (io_uring on, 524288 records a layer cached)": "engram-uring",
+                  "engram: rows from /example/tables-r0 (io_uring off, 524288 records a layer cached)": "engram-read",
+                  "engram: rows from /example/tables-r1 (io_uring on, 524288 records a layer cached)": None,
                   "dsv41 lookup: test, prediction": "prediction-armed", "arbitrary prompt": None}
         for line, label in labels.items():
             self.assertEqual(rank.evidence(line, 0, "hca0", 3), label)

@@ -65,7 +65,7 @@ Look for the Python function in `choices[0].message.content`.
 
 | Command | What it does |
 | --- | --- |
-| `./start.sh status` | Check both ranks and the leader’s API. |
+| `./start.sh status` | Check both ranks, the Engram reader and the leader’s API. |
 | `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--repeat 6` for six fresh prompts and a median. |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
@@ -94,6 +94,9 @@ controller separately with the same model and engine inputs.
   [122,923-token prompt](docs/results.md#long-input) in one uncached test.
 - **Preparation.** With a four-CPU quota on ARM64, [4K kernel planning](docs/results.md#cpu-planning-time)
   fell from 615.72 to 356.51 s (−42.1%).
+- **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
+  took 0.20 ms on the leader and 0.14 ms on the follower at the median
+  for a batch of 32 rows per layer.
 - **Pruning.** [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves
   61.38 GiB of expert weights per checkpoint. With six routed experts per layer,
   Mia and REAP each select 2.877 GiB per token. We [verified all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia)

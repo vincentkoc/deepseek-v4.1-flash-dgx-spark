@@ -82,13 +82,15 @@ class Transport(unittest.TestCase):
             return "\n".join("tf1214 " + json.dumps({"event": tag}) for tag in events)
 
         boot = ("native-ib", "native-adapter", "tp-roce", "roce-gid", "buffers", "engram-sharded")
-        self.assertEqual(node.runtime_checks(journal(*boot)), dict(roce=True, engram=False))
-        self.assertEqual(node.runtime_checks(journal("engram-uring")), dict(roce=False, engram=True))
+        self.assertEqual(node.runtime_checks(journal(*boot)), dict(roce=True, engram=False, engram_uring=False))
+        self.assertEqual(node.runtime_checks(journal("engram-uring")), dict(roce=False, engram=True, engram_uring=True))
         good = (*boot, "prefill-4k-workspace")
         self.assertEqual(node.runtime_checks(journal(*good))["prefill"], "4k")
         self.assertEqual(node.runtime_checks(journal(*good, "prefill-4k-fallback"))["prefill"], "fallback")
-        for read in ("engram-read", "engram-uring"):
-            self.assertEqual(node.runtime_checks(journal(*boot, read)), dict(roce=True, engram=True))
+        for reads, confirmed in ((("engram-read",), False), (("engram-uring",), True),
+                                 (("engram-uring", "engram-read"), False)):
+            self.assertEqual(node.runtime_checks(journal(*boot, *reads)),
+                             dict(roce=True, engram=True, engram_uring=confirmed))
 
     def test_chat_must_match(self):
         response = dict(model=client.MODEL, choices=[dict(message=dict(content="42"), finish_reason="stop")],
@@ -207,7 +209,7 @@ class TwoSparks(unittest.TestCase):
             return dict(digest=str(i) * 64, assets=dict(files=8, sha256="b" * 64))
         if action == "status":
             if args == (True,) and self.units[i]:
-                return dict(self.units[i], roce=self.roce[i], engram=self.engram[i])
+                return dict(self.units[i], roce=self.roce[i], engram=self.engram[i], engram_uring=i == 0)
             return self.units[i]
         self.assertIn(action, ("install", "verify"))
 
@@ -253,8 +255,8 @@ class TwoSparks(unittest.TestCase):
             spark.status(HOSTS, True)
         with contextlib.redirect_stdout(io.StringIO()) as log:
             spark.status(HOSTS, False)
-        self.assertIn("spark-a active, 4K workspace ready", log.getvalue())
-        self.assertIn("spark-b active, 4K workspace pending", log.getvalue())
+        self.assertIn("spark-a active, 4K workspace ready, Engram via io_uring", log.getvalue())
+        self.assertIn("spark-b active, 4K workspace pending, Engram reader unconfirmed", log.getvalue())
         self.units[1]["prefill"] = "4k"
         with contextlib.redirect_stdout(io.StringIO()) as log:
             spark.status(HOSTS, True)

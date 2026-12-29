@@ -234,7 +234,12 @@ entire pool would save at most 448 MiB per rank.
 ## Repeated turns
 
 Both ranks already read [Engram rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/engram_rows_linux.zig)
-from local NVMe. The portable launcher keeps saved sessions off.
+from local NVMe. Run `./start.sh status` after startup. Look for
+`Engram via io_uring` on **each** rank. `Engram reader unconfirmed` means
+the tables opened but the startup log cannot confirm that reader. The
+[reader comparison](results.md#engram-reads-from-nvme) covers four modes.
+
+The portable launcher keeps saved sessions off.
 
 In [a separate CLI trial](results.md#session-replay-from-nvme), three
 chats competed for two slots. TensorFold restored all six follow-ups
