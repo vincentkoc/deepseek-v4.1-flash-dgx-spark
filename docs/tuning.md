@@ -64,6 +64,12 @@ at the median. `b_faster_pairs` counts the seeds where B won. Ties count
 separately. The command checks the seed order, answer flags, paired input
 lengths and 4K workspace reports. You supply the profile labels.
 
+Use one controller for all four runs. It records each block’s start and
+finish in Unix microseconds. The comparison rejects overlapping blocks,
+swapped files and incomplete timestamps. Four older files without
+timestamps still work. In that case `block_order_checked` is `false`.
+Check their order against your run notes. Keep old and new files separate.
+
 Each median uses all six samples. Averaging the two block medians can
 give a different answer. Block 0 is the same as `--repeat 3`. These
 prompts use fresh manifests with the same seeds as the [original 4K test](results.md#4k-prefill).
