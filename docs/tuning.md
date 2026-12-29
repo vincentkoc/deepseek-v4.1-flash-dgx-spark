@@ -467,6 +467,8 @@ packing, SSD I/O and inference were outside the timer.
 
 </details>
 
+<a id="native-expert-io"></a>
+
 <details>
 <summary>Check a native ds41-fast pack and measure cold reads</summary>
 
@@ -522,8 +524,27 @@ clean shutdown. The [prefill summary](https://github.com/knapcio/ds41-fast/blob/
 has no rank field. It can be [absent after an all-hot run](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429).
 Report missing samples as inconclusive.
 
-**Decode.** Compare two `[ds41_tp2_nvme_proxy]` lines from the same
-process. The counters are cumulative. The proxy logs every 4,000
+**Decode.** From this recipe, pass one complete v0.20.3 log per rank.
+Use the compact pack with one server start per log. Keep raw logs private.
+
+```sh
+python3 scripts/expert_io.py rank0.log rank1.log
+```
+
+The command prints a JSON summary for each rank. `resident.bytes` is the
+[compact slot size](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/runtime/22_init_lifecycle.cuh#L2588-L2590)
+times the [number of resident slots](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/runtime/22_init_lifecycle.cuh#L3533-L3539).
+At 9,048,064 bytes per slot, 9,600 slots use **80.90 GiB per Spark**
+before staging buffers, KV and other weights. All 40 × 384 slots would
+need **129.43 GiB** per Spark. Slot count alone cannot predict hit rate.
+
+`decode` covers the first through last proxy sample in each log.
+It stays `null` until the request counter advances between samples.
+Check `from_reqs` and `to_reqs` before comparing runs. Each rank
+reports its own interval. `demand_gb_s` uses the change in logged
+MiB and wait time, so short intervals lose precision to rounding.
+
+The counters are cumulative. The proxy logs every 4,000
 internal requests and [again on shutdown](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L587-L594).
 Use the change in `cold_mib` to measure how much data [demand reads](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2086-L2091)
 still needed after read-ahead. `ahead_mib` measures the MiB submitted
