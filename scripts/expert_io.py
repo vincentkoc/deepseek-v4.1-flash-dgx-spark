@@ -1,0 +1,107 @@
+"""Summarize compact expert residency and decode reads from ds41-fast v0.20.3."""
+
+import argparse
+from decimal import Decimal
+import json
+from pathlib import Path
+import re
+
+
+COMPACT = re.compile(
+    r"\[ds41_tp2\] rank=([01]) experts file and resident slots: compact, ([0-9]{1,9}) B \(raw [0-9]+ B\)"
+)
+READY = re.compile(
+    r"\[ds41_tp2\] rank=([01]) \S+ NVMe offload ready: avg_cap=([0-9]{1,3}) \(total_slots=([0-9]{1,5}) "
+    r"(routed|tail|entropy), min=([0-9]{1,3}) max=([0-9]{1,3}), slabs=[0-9]+, o_direct=([01])\)"
+)
+PROXY = "[ds41_tp2_nvme_proxy]"
+COUNTERS = ("reqs", "cold_mib", "nvme_wait_ms", "ahead_mib", "ahead_hit_mib")
+
+
+def sample(line, rank):
+    # These counters are cumulative. A hit can consume data fetched before this interval.
+    fields = {}
+    for field in line.split():
+        name, sep, value = field.partition("=")
+        if not sep or not value or name in fields:
+            raise ValueError("malformed or duplicate proxy field")
+        fields[name] = value
+    if fields.get("rank") != str(rank):
+        raise ValueError("unexpected proxy rank")
+    result = {}
+    for name in COUNTERS:
+        value = fields.get(name, "")
+        pattern = r"[0-9]{1,20}" if name == "reqs" else r"[0-9]{1,20}\.[0-9]{1,2}"
+        if not re.fullmatch(pattern, value):
+            raise ValueError(f"invalid {name} counter")
+        result[name] = Decimal(value)
+    return result
+
+
+def interval(first, last):
+    if first is None or first["reqs"] == last["reqs"]:
+        return None
+    delta = {name: last[name] - first[name] for name in COUNTERS}
+    wait = delta["nvme_wait_ms"]
+    # MiB/ms to decimal GB/s. Never subtract two cumulative eff_gbps values.
+    rate = delta["cold_mib"] * 2**20 / (wait * 10**6) if wait else None
+    return {
+        "from_reqs": int(first["reqs"]), "to_reqs": int(last["reqs"]),
+        **{name: float(delta[name]) for name in COUNTERS if name != "reqs"},
+        "demand_gb_s": round(float(rate), 3) if rate is not None else None,
+    }
+
+
+def summarize(stream, rank):
+    stride = memory = first = last = None
+    samples = 0
+    for line in stream:
+        if "[ds41_tp2]" in line and "resident slots:" in line:
+            match = COMPACT.search(line)
+            if stride is not None or not match or int(match[1]) != rank:
+                raise ValueError("expected one compact layout for this rank")
+            stride = int(match[2])
+        elif "[ds41_tp2]" in line and "NVMe offload ready:" in line:
+            match = READY.search(line)
+            if not stride or memory is not None or not match or int(match[1]) != rank:
+                raise ValueError("expected one offload configuration for this rank")
+            slots, low, high = map(int, (match[3], match[5], match[6]))
+            if not (1 <= low <= high <= 384 and 40 * low <= slots <= 40 * high
+                    and slots // 40 == int(match[2])):
+                raise ValueError("invalid expert slot counts")
+            memory = {"profile": match[4], "slots": slots, "min_per_layer": low,
+                      "max_per_layer": high, "o_direct": match[7] == "1"}
+        elif PROXY in line:
+            if not memory:
+                raise ValueError("missing compact layout or offload configuration before counters")
+            current = sample(line.partition(PROXY)[2], rank)
+            if last and any(current[k] < last[k] for k in COUNTERS):
+                raise ValueError("proxy counters went backwards")
+            first = first or current
+            last = current
+            samples += 1
+    if not memory:
+        raise ValueError("missing compact layout or offload configuration")
+    return {"rank": rank, "resident": {**memory, "bytes": stride * memory["slots"]},
+            "proxy_samples": samples, "decode": interval(first, last)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", nargs=2, type=Path, metavar="LOG",
+                        help="rank 0 then rank 1, one process per log")
+    args = parser.parse_args()
+    rows = []
+    for rank, path in enumerate(args.logs):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as log:
+                rows.append(summarize(log, rank))
+        except OSError:
+            parser.error(f"cannot read rank {rank} log")
+        except ValueError as error:
+            parser.error(f"rank {rank}: {error}")
+    print(json.dumps(rows, indent=2))
+
+
+if __name__ == "__main__":
+    main()
