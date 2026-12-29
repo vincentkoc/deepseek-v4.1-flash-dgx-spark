@@ -74,54 +74,58 @@ Look for the Python function in `choices[0].message.content`.
 ## Measured performance
 
 **4K prefill cut the wait for text by 12.64%** on uncached 32K lookups.
-Both profiles found the correct answer on all six prompts. Prose throughput
-stayed close to the default.
+Both profiles found all six answers. The lowest available memory we saw
+was 11,861 MiB on 2K and 8,850 MiB on 4K.
 
-| Mia profile | First text at 32K | Prefill (tokens/s) | Prose, one client (tokens/s) | Prose, two clients (total tokens/s) |
+| Mia profile | First text at 32K | Prefill (tokens/s) | Prose, 1 client (tokens/s) | Prose, 2 clients (total tokens/s) |
 | --- | ---: | ---: | ---: | ---: |
 | 2K default | 12.962 s | 2,541 | 55.8 | 83.4 |
 | 4K | **11.324 s** | **2,908** | 55.1 | **85.8** |
 
 [Medians over six rounds](docs/results.md#4k-prefill) on one 200 Gb/s rail,
-with full routing and DSpark enabled. Thinking was off. We timed prose from the
-first to the last text chunk. We ran these tests with our own launcher. We tested the portable
-controller separately with the same model and engine inputs.
+full routing and DSpark, thinking off. We timed prose from first to last
+text. We used our own launcher and tested the portable controller separately
+with the same model and engine inputs.
 
-- **Code with reasoning.** With 4K prefill and low effort, [five Go prompts](docs/results.md#spark-model-bench)
-  had a median rate of 78.06 tokens/s including reasoning. Median wait
-  was 0.39 s for the first token and 46.85 s for visible code.
-- **Long input.** The model found the right 12-character code in a
-  [122,923-token prompt](docs/results.md#long-input) in one uncached test.
-- **Preparation.** With a four-CPU quota on ARM64, [4K kernel planning](docs/results.md#cpu-planning-time)
-  fell from 615.72 to 356.51 s (−42.1%). In a 384 MiB test on a Mac,
+- **Code with reasoning.** At low effort, [five Go prompts](docs/results.md#spark-model-bench)
+  with 4K prefill reached a median 78.06 tokens/s including reasoning.
+  Median wait was 0.39 s for the first token and 46.85 s for visible code.
+- **Edits.** Drafting cut the median from 5.520 to 1.620 s.
+  [All six Python renames](docs/results.md#exact-edits) passed both ways.
+- **Long input.** The model found the right code in a single uncached
+  [122,923-token prompt](docs/results.md#long-input). First text took 49.20 s.
+
+<details>
+<summary>Routing, NVMe, startup and build results</summary>
+
+- **Routing.** We kept full top-six routing. [Top-p 0.85](docs/results.md#expert-routing)
+  raised one stream’s text rate by 10% but changed all 18 prose replies.
+  [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves 61.38 GiB
+  of expert weights. We [checked all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia).
+- **NVMe.** For 32 rows per layer, median [Engram reads](docs/results.md#engram-reads-from-nvme)
+  with `io_uring` took 0.20 ms on the leader and 0.14 ms on the follower.
+  We left [saved sessions off](docs/results.md#session-replay-from-nvme).
+  A test with six disk restores changed at least one follow-up.
+- **Warmup.** We saw the first correct answer [172.50 s after follower start](docs/results.md#4k-warmup-after-a-reboot).
+  We excluded this 4K run from restart results because an access check failed.
+- **Preparation.** [4K kernel planning](docs/results.md#cpu-planning-time)
+  fell from 615.72 to 356.51 s on ARM64 with a four-CPU quota. On a Mac,
   [checking both ranks together](docs/setup.md#final-checks-on-both-sparks)
-  cut the median from 394.1 to 200.8 ms (−49.0%). We haven’t timed the full check on Sparks.
-- **Native alternative.** On one Spark, [packaging ds41-fast](docs/results.md#packaging-ds41-fast)
-  took 5.87 s. The full run with transfer and checks took 115.02 s.
-  We haven’t measured inference with this package yet.
-- **Warmup after reboot.** In a [4K test](docs/results.md#4k-warmup-after-a-reboot),
-  the first correct answer arrived 172.50 s after the follower reported
-  a successful start. Both ranks were still running at a later check.
-  We excluded this run from the restart table because the original
-  access check failed.
-- **Controller.** Local tests used 2 SSH sessions for [20 pending polls](docs/setup.md#startup-checks)
-  (down from 63) and 2 for [six lookups](docs/setup.md#benchmark-sessions)
-  (down from 27). Compression cut preflight input by 66.6%. The quick 32K
-  check used one tokenizer call instead of two for the same chat request.
-- **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
-  took 0.20 ms on the leader and 0.14 ms on the follower at the median
-  for a batch of 32 rows per layer. For native ds41-fast, [check page sorting
-  and measure expert reads](docs/tuning.md#native-expert-io) separately for
-  prefill and decode on each rank.
-  [Saved sessions](docs/tuning.md#repeated-turns) stay off. The trial recorded
-  six disk hits, but at least one reply changed.
-- **Native packing.** The [optional ds41-fast patch](docs/tuning.md#native-scale-packing)
-  cut median time per synthetic expert scale region from 7.77 to 0.25 ms
-  (−96.8%) on Linux ARM64. The full model pack remains untimed.
-- **Pruning.** [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves
-  61.38 GiB of expert weights per checkpoint. With six routed experts per layer,
-  Mia and REAP each select 2.877 GiB per token. We [verified all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia)
-  in the smaller pack.
+  cut the median from 394.1 to 200.8 ms for a 384 MiB test.
+- **ArcFlash.** With a 5 GiB limit, [both 384-expert builds](docs/results.md#building-arcflash-on-a-spark)
+  stopped before inference. The NVMe run hit the host pressure limit.
+- **Native.** [Packaging ds41-fast](docs/results.md#packaging-ds41-fast)
+  took 5.87 s on a Spark, 115.02 s with upload and checks.
+  [Scale packing](docs/tuning.md#native-scale-packing) fell from 7.77 to
+  0.25 ms per synthetic region on Linux ARM64. We still need to time
+  [native expert reads](docs/tuning.md#native-expert-io) during inference.
+- **Controller.** Local tests needed two SSH sessions for
+  [20 pending polls](docs/setup.md#startup-checks) and two for
+  [six lookups](docs/setup.md#benchmark-sessions), down from 63 and 27.
+  Compression cut preflight input by 66.6%. The 32K check used one
+  tokenizer call instead of two.
+
+</details>
 
 [Results and limits](docs/results.md) · [Troubleshooting](docs/setup.md#troubleshooting) · [Upstream code and tuning](docs/tuning.md)
 
