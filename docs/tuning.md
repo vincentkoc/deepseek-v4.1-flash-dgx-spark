@@ -292,20 +292,41 @@ can retain prompt data. Use synthetic conversations to test them.
 They do not raise the active context limit.
 
 <details>
-<summary>Locate the first reply that changes after an NVMe restore</summary>
+<summary>Find the first changed reply after a restore</summary>
 
-Keep the fresh run’s `replies.jsonl` private. Use identical references,
-seeds, turn counts and reply lengths. On the leader, set
-`TF_DSV41_SESSION_SLOTS_FRESH="$fresh/replies.jsonl"` for the disk run,
-where `fresh` is the original output directory.
-The [session CLI](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig#L85-L141)
-compares prompt lengths and reply tokens by chat and turn. It reports
-mismatches and exits nonzero. Start with the first difference in each
-chat, since later prompts include earlier replies.
+Use TensorFold’s [session CLI](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig#L62-L101)
+on an isolated pair with three synthetic chats and two slots.
+Set `TF_DSV41_SESSION_SLOTS_TURNS=3` and `TF_DSV41_SESSION_SLOTS_STEPS=14`.
+Each reference needs at least 14 answer tokens.
 
-Check `hits_disk` and `hits_ram` in `stats.json`. Leave
-`TF_DSV41_SESSION_SLOTS_TIERS` unset for a disk-only test. Setting it
-to `1` requires hits on both tiers.
+1. Run with storage off, then RAM only, NVMe only and off again. Keep
+   the references, order, seed and engine settings fixed. Give each
+   run a new private output directory. On the leader, set
+   `TF_DSV41_SESSION_SLOTS_FRESH="$fresh/replies.jsonl"` for the last
+   three runs, where `fresh` is the first run’s output directory.
+2. Check all nine replies. The [CLI comparison](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/session_slots_cli.zig#L116-L141)
+   reports changes by chat and turn. Start with the first change in
+   each chat. Later prompts include earlier answers. For each cache run,
+   check `stats.json` for six hits on the chosen tier and zero on the other
+   (`hits_ram` and `hits_disk`). Leave `TF_DSV41_SESSION_SLOTS_TIERS`
+   unset. Setting it to `1` requires hits on both tiers.
+3. If the fresh runs disagree, resolve that first. If both caches
+   agree with each other but differ from fresh, check the shared
+   restore path. If only NVMe differs, check disk save and restore.
+
+Run this sequence for each follow-up length below. Compare replies
+**within each length**. Our disk measurement used only 48.
+
+| `TF_DSV41_SESSION_SLOTS_MSG` | Rows from the previous prompt snapshot in decoder replay |
+| ---: | ---: |
+| 48 | 50–65 of 127 |
+| 128 | 0 of 127 |
+
+These counts assume a hit at the [last 16-token boundary before the prompt ends](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/kv/sched.zig#L7-L21).
+The next prompt adds a 14-token reply and the new message. The decoder
+[replays the last 127 prefilled rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/ced.zig#L34-L39)
+before the final token. With a 128-token message, all those rows
+are new. Older KV pages can still affect the answer.
 
 </details>
 
