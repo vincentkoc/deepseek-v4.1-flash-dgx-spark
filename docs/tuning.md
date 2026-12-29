@@ -554,7 +554,7 @@ clean shutdown. The [prefill summary](https://github.com/knapcio/ds41-fast/blob/
 has no rank field. It can be [absent after an all-hot run](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429).
 Report missing samples as inconclusive.
 
-**Decode.** Pass one complete log per rank from v0.20.3 or v0.20.4.
+Pass one complete log per rank from v0.20.3 or v0.20.4.
 Use the compact pack with one server start per log. Keep raw logs private.
 
 ```sh
@@ -581,7 +581,20 @@ has its own result. `slot_pools` counts reports of `sorted`, `one_kind`
 report. Keep these startup totals separate from resident bytes and
 decode reads. Compare both ranks even when their slot counts match.
 
-`decode` covers the first through last proxy sample in each log.
+**Prefill.** `prefill` reports the cold expert bank’s totals at shutdown.
+[Each sweep](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2517-L2547) used resident experts only (`all_hot`),
+fetched the missing experts it needed (`sparse`) or requested all
+nonresident experts in that layer (`bulk`). `cold_exp` counts completed
+expert reads, including repeats. `cold_bytes` is that count times
+the file stride. `nvme_wait_ms` measures [time waiting for reads](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2640-L2659).
+It excludes work done while the reads were in flight.
+
+A missing summary gives `null`. It doesn't establish zero reads.
+The tool rejects repeated summaries, failed reads and totals that
+disagree with the compact file layout. Keep these process totals
+separate from the sampled decode interval.
+
+**Decode.** `decode` covers the first through last proxy sample in each log.
 It stays `null` until the request counter advances between samples.
 Check `from_reqs` and `to_reqs` before comparing runs. Each rank
 reports its own interval. `demand_gb_s` uses the change in logged

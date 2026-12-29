@@ -10,6 +10,10 @@ from unittest.mock import patch
 from expert_io import main, summarize
 
 
+PREFILL = ("[ds41_tp2_prefill_nvme] sweeps(all_hot=9 sparse=2 bulk=1) chunks=4 "
+           "cold_exp=10 cold_mib=86.3 nvme_wait_ms=15.00 eff_gbps=6.03")
+
+
 def layout(rank=0):
     return [
         f"[ds41_tp2] rank={rank} experts file and resident slots: compact, 9048064 B (raw 9437184 B)",
@@ -29,8 +33,11 @@ def readings(rank=0):
 class TestExpertIO(unittest.TestCase):
     def test_logged_interval_excludes_prefill_and_does_not_count_hits_as_reads(self):
         first, last = readings()
-        prefill = "[ds41_tp2_prefill_nvme] cold_mib=99.0 nvme_wait_ms=15.00"
-        stats = summarize([*layout(), first, prefill, last, last], 0)
+        stats = summarize([*layout(), first, PREFILL, last, last], 0)
+        self.assertEqual(stats["prefill"], {
+            "all_hot": 9, "sparse": 2, "bulk": 1, "chunks": 4,
+            "cold_exp": 10, "cold_bytes": 90480640, "nvme_wait_ms": 15.0,
+        })
         self.assertEqual(stats["proxy_samples"], 3)
         self.assertEqual(stats["resident"], {
             "profile": "routed", "min_per_layer": 219, "max_per_layer": 305,
@@ -40,6 +47,28 @@ class TestExpertIO(unittest.TestCase):
             "from_reqs": 4000, "to_reqs": 8000, "cold_mib": 256.0, "nvme_wait_ms": 128.0,
             "ahead_mib": 5.0, "ahead_hit_mib": 13.3, "demand_gb_s": 2.097,
         })
+
+    def test_prefill_needs_its_own_report_but_no_decode_samples(self):
+        self.assertIsNone(summarize(layout() + readings(), 0)["prefill"])
+        stats = summarize([*layout(1), "shutdown " + PREFILL + "\n"], 1)
+        self.assertEqual(stats["prefill"]["cold_bytes"], 90480640)
+        self.assertIsNone(stats["decode"])
+
+    def test_refuses_ambiguous_or_failed_prefill(self):
+        cases = [
+            [PREFILL, *layout()], [*layout(), PREFILL, PREFILL],
+            [*layout(), readings(1)[0] + " " + PREFILL],
+            [*layout(), PREFILL.replace("86.3", "86.2")],
+            [*layout(), PREFILL.replace("chunks=4", "chunks=11")],
+            [*layout(), PREFILL.replace("chunks=4", "chunks=0")],
+            [*layout(), PREFILL.replace("15.00", "NaN")],
+            [*layout(), "[ds41_tp2_prefill_nvme] FATAL: private input"],
+            [*layout(), PREFILL.rsplit(" ", 1)[0]],
+        ]
+        for lines in cases:
+            with self.subTest(lines=lines), self.assertRaises(ValueError) as error:
+                summarize(lines, 0)
+            self.assertNotIn("private input", str(error.exception))
 
     def test_weights_and_slot_pool_have_independent_sorting_results(self):
         prefix = "start [ds41_memory] rank=1 "
