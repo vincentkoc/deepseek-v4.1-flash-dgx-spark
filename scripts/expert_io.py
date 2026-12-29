@@ -1,4 +1,4 @@
-"""Summarize ds41-fast page sorting, expert residency and decode reads."""
+"""Summarize ds41-fast page sorting, expert residency and NVMe reads."""
 
 import argparse
 from decimal import Decimal
@@ -13,6 +13,12 @@ COMPACT = re.compile(
 READY = re.compile(
     r"\[ds41_tp2\] rank=([01]) \S+ NVMe offload ready: avg_cap=([0-9]{1,3}) \(total_slots=([0-9]{1,5}) "
     r"(routed|tail|entropy), min=([0-9]{1,3}) max=([0-9]{1,3}), slabs=[0-9]+, o_direct=([01])\)"
+)
+PREFILL = "[ds41_tp2_prefill_nvme]"
+PREFILL_SUMMARY = re.compile(
+    r"sweeps\(all_hot=([0-9]{1,20}) sparse=([0-9]{1,20}) bulk=([0-9]{1,20})\) chunks=([0-9]{1,20}) "
+    r"cold_exp=([0-9]{1,20}) cold_mib=([0-9]{1,20}\.[0-9]) "
+    r"nvme_wait_ms=([0-9]{1,20}\.[0-9]{2}) eff_gbps=[0-9]{1,20}\.[0-9]{2}"
 )
 PROXY = "[ds41_tp2_nvme_proxy]"
 COUNTERS = ("reqs", "cold_mib", "nvme_wait_ms", "ahead_mib", "ahead_hit_mib")
@@ -64,6 +70,19 @@ def sample(line, rank):
     return result
 
 
+def prefill_report(message, stride):
+    # One shutdown total per process. This line carries no rank or request ID.
+    match = PREFILL_SUMMARY.fullmatch(message.strip())
+    if not match:
+        raise ValueError("invalid prefill NVMe summary or failed read")
+    hot, sparse, bulk, chunks, experts = map(int, match.groups()[:5])
+    size = experts * stride
+    if f"{size / 2**20:.1f}" != match[6] or chunks > experts or (chunks == 0) != (experts == 0):
+        raise ValueError("prefill reads disagree with compact layout or chunk count")
+    return {"all_hot": hot, "sparse": sparse, "bulk": bulk, "chunks": chunks,
+            "cold_exp": experts, "cold_bytes": size, "nvme_wait_ms": float(match[7])}
+
+
 def interval(first, last):
     if first is None or first["reqs"] == last["reqs"]:
         return None
@@ -79,11 +98,17 @@ def interval(first, last):
 
 
 def summarize(stream, rank):
-    stride = memory = first = last = None
+    stride = memory = prefill = first = last = None
     samples = 0
     pages = {}
     for line in stream:
-        if report := MEMORY.search(line):
+        if PREFILL in line:
+            prefix, _, message = line.partition(PREFILL)
+            mixed = any(tag in prefix for tag in (PROXY, "[ds41_tp2]", "[ds41_memory]"))
+            if not memory or prefill is not None or mixed:
+                raise ValueError("misplaced or repeated prefill NVMe summary")
+            prefill = prefill_report(message, stride)
+        elif report := MEMORY.search(line):
             page_report(report, rank, pages)
         elif "[ds41_tp2]" in line and "resident slots:" in line:
             match = COMPACT.search(line)
@@ -112,7 +137,7 @@ def summarize(stream, rank):
     if not memory:
         raise ValueError("missing compact layout or offload configuration")
     return {"rank": rank, "resident": {**memory, "bytes": stride * memory["slots"]},
-            "page_sorting": pages, "proxy_samples": samples, "decode": interval(first, last)}
+            "page_sorting": pages, "prefill": prefill, "proxy_samples": samples, "decode": interval(first, last)}
 
 
 def main():
