@@ -734,11 +734,18 @@ and confirmed it was unchanged.
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 384 | 48,363,520 | 3.05 s | 14.08 s | 313.22 s | 152,044,898 |
 
-One run per build. Upload and packaging are the elapsed times of the
-two SSH commands. Total time runs from controller launch through exit.
-It includes access checks on both ranks, validation and cleanup. It
-excludes opening the SSH session. We verified the server and follower
-hashes in the archive. Packaging doesn’t run the compiler or start the model.
+One run per build. Upload and packaging each include SSH authorization
+and startup. The total runs from controller launch through exit, including
+checks on both ranks and cleanup. It excludes opening the shared SSH
+session. We checked both executable hashes in the archive. Packaging
+doesn’t run the compiler or start the model.
+
+For the 384-expert run, the 11 SSH operations took 79.25 s in total.
+Four intervals explain most of the remaining 233.97 s. We measured
+53.81 s before the first operation, 63.47 s between the first checks
+and upload, 41.11 s between the next checks and packaging, and 56.71 s
+from the last job timestamp to controller exit. These intervals
+include local checks. We haven’t isolated the cost of each check.
 
 ### Do the four profiles need different Triton kernels?
 
@@ -751,6 +758,27 @@ the 4,096- and 8,064-row plans, 66 variants had different launch counts.
 can skip a variant already present in its output. Matching requests
 alone don’t prove that the compiled files are interchangeable.
 Keep the rank reports and verify kernel coverage for each profile.
+
+### Preparing ArcFlash assets
+
+We prepared each bundle on the leader with a four-CPU quota, a 5 GiB
+memory limit, no swap and no GPU access. Each build used the matching
+engine archive. We checked the profile, the engine hash and the asset
+inventory at a 131,072-token context.
+
+The build compiles Triton kernels for SM121 and generates the Engram
+token map and rotary position tables. It can reuse saved kernel plans
+when the planner and signatures match. The saved results don’t show which
+path ran. We [timed CPU planning separately](#cpu-planning-time).
+
+| Profile | Variants | Files | Archive (bytes) | Build | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quality 4K | 106 | 118 | 62,275,911 | 39.19 s | 364.36 s |
+
+One run per profile. Build covers the remote command, including SSH
+authorization and startup. Total uses the same controller clock as
+packaging. The file count excludes the checksum list. These checks
+don’t measure first-token latency or decode speed.
 
 ## Packaging ds41-fast
 
