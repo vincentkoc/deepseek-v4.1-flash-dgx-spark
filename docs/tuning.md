@@ -39,17 +39,34 @@ Run the first three lookups on A then B. Reverse the order for the last
 three so each profile goes first once. Use an idle pair, keep the clocks
 and model fixed and warm up with `./start.sh bench` after each start.
 
+Save each successful run in its own file. The status lines include
+hostnames, so keep the files in a private directory on the controller.
+
+```sh
+WORK=$(mktemp -d "$HOME/spark-bench.XXXXXXXX")
+```
+
 | Step | Profile | Command | Seeds |
 | --- | --- | --- | --- |
-| 1 | A | `./start.sh bench --block 0` | 11, 19, 23 |
-| 2 | B | `./start.sh bench --block 0` | 11, 19, 23 |
-| 3 | B, still running | `./start.sh bench --block 1` | 31, 37, 47 |
-| 4 | A, restored | `./start.sh bench --block 1` | 31, 37, 47 |
+| 1 | A | `./start.sh bench --block 0 > "$WORK/a0"` | 11, 19, 23 |
+| 2 | B | `./start.sh bench --block 0 > "$WORK/b0"` | 11, 19, 23 |
+| 3 | B, still running | `./start.sh bench --block 1 > "$WORK/b1"` | 31, 37, 47 |
+| 4 | A, restored | `./start.sh bench --block 1 > "$WORK/a1"` | 31, 37, 47 |
 
-Block 0 is the same as `--repeat 3`. For each profile, take the median of
-all six `samples[].first_text_ms` values. Averaging the two block medians
-can give a different answer. These are the [engine comparison prompts](results.md#4k-prefill).
-They use fresh manifests with the same seeds as the original 4K test.
+Compare the files in run order. This runs offline without `local.toml`.
+
+```sh
+./start.sh bench --compare "$WORK/a0" "$WORK/b0" "$WORK/b1" "$WORK/a1"
+```
+
+A positive `b_reduction_percent` means B reached the first text sooner
+at the median. `b_faster_pairs` counts the seeds where B won. Ties count
+separately. The command checks the seed order, answer flags, paired input
+lengths and 4K workspace reports. You supply the profile labels.
+
+Each median uses all six samples. Averaging the two block medians can
+give a different answer. Block 0 is the same as `--repeat 3`. These
+prompts use fresh manifests with the same seeds as the [original 4K test](results.md#4k-prefill).
 
 <details>
 <summary>Use the same six prompts with another engine</summary>

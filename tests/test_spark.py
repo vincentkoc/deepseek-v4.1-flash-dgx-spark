@@ -50,7 +50,8 @@ class Transport(unittest.TestCase):
             self.assertNotIn("spark.py", help_text)
 
     def test_repeat_is_bench_only(self):
-        for args in (["status", "--repeat", "3"], ["bench", "--repeat", "2"]):
+        for args in (["status", "--repeat", "3"], ["bench", "--repeat", "2"],
+                     ["status", "--compare", "a", "b", "c", "d"]):
             run = subprocess.run([spark.HERE.parent / "start.sh", *args], capture_output=True, text=True)
             self.assertEqual(run.returncode, 2)
             self.assertIn("--repeat", run.stderr)
@@ -182,6 +183,54 @@ class Transport(unittest.TestCase):
             responses = [dict(status="ok", live=live), dict(data=[dict(id=client.MODEL)])]
             with mock.patch("client.api", side_effect=responses):
                 self.assertEqual(client.health(), dict(ready=True, idle=idle))
+
+
+class Compare(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.paths = [Path(tmp.name) / name for name in ("a0", "b0", "b1", "a1")]
+        self.blocks = []
+        for i, times in enumerate(((100, 110, 1200), (100, 170, 220), (210, 220, 250), (290, 300, 310))):
+            rows = []
+            for j, ms in enumerate(times):
+                seed, _ = client.LOOKUPS[3 * (i // 2) + j]
+                row = dict(seed=seed, first_text_ms=ms, total_ms=ms + 20, correct=True, prompt_tokens=32800 + j)
+                if i in (1, 2):
+                    row["workspace_rows"] = 4096
+                rows.append(row)
+            self.blocks.append(dict(samples=rows, first_text_ms=dict(min=times[0], median=times[1], max=times[2])))
+            self.save(i)
+
+    def save(self, i):
+        self.paths[i].write_text("spark-a active\nspark-b active\nAPI ready\n" + json.dumps(self.blocks[i]) + "\n")
+
+    def test_offline_run_uses_six_samples_and_counts_ties_separately(self):
+        cmd = [spark.HERE.parent / "start.sh", "bench", "--compare", *self.paths]
+        result = json.loads(subprocess.check_output(cmd, cwd=self.paths[0].parent, text=True))
+        self.assertEqual(result, dict(first_text_ms={"A": dict(min=100, median=295, max=1200),
+                                                    "B": dict(min=100, median=215, max=250)},
+                                      b_reduction_percent=27.12, b_faster_pairs=4, ties=1))
+        a0, b0, b1, a1 = self.paths
+        self.assertEqual(spark.compare([b0, a0, a1, b1])["b_reduction_percent"], -37.21)
+
+    def test_rejects_mismatched_or_incomplete_runs(self):
+        a0, b0, b1, a1 = self.paths
+        for group in ([a0, a0, b1, a1], [a0, b1, b0, a1], [a0, b0, a1, b1]):
+            with self.assertRaises(ValueError):
+                spark.compare(group)
+        row = self.blocks[1]["samples"][0]
+        for field, value in (("seed", 19), ("correct", 1), ("prompt_tokens", 32801), ("total_ms", 80),
+                             ("first_text_ms", 0), ("first_text_ms", 99), ("workspace_rows", 2048)):
+            with self.subTest(field=field), mock.patch.dict(row, {field: value}):
+                self.save(1)
+                with self.assertRaises(ValueError):
+                    spark.compare(self.paths)
+        self.save(1)
+        for bad in ("API ready\n", b1.read_text() * 2, " " * 16384 + "\n" + b1.read_text()):
+            b1.write_text(bad)
+            with self.assertRaises(ValueError):
+                spark.compare(self.paths)
 
 
 class TwoSparks(unittest.TestCase):

@@ -403,9 +403,50 @@ def status(hosts, bench, repeat=1, *, offset=0):
     if repeat == 1:
         print(json.dumps(samples[0]))
     else:
-        times = [s["first_text_ms"] for s in samples]
-        print(json.dumps({"samples": samples, "first_text_ms": {
-            "min": min(times), "median": median(times), "max": max(times)}}))
+        print(json.dumps({"samples": samples, "first_text_ms": timing(samples)}))
+
+
+def timing(samples):
+    times = [s["first_text_ms"] for s in samples]
+    return {"min": min(times), "median": median(times), "max": max(times)}
+
+
+def read_block(path, index):
+    # A saved bench run has rank status lines followed by a single JSON result.
+    with path.open("rb") as stream:
+        data = stream.read(16385)
+    lines = data.splitlines()
+    require(len(data) <= 16384 and lines and lines[-1].startswith(b"{")
+            and not any(line.startswith(b"{") for line in lines[:-1]), "save one complete block per file")
+    result = json.loads(lines[-1])
+    rows = result["samples"]
+    require(isinstance(rows, list) and len(rows) == 3, "expected three lookups per block")
+    for i, row in enumerate(rows):
+        seed, _ = LOOKUPS[3 * index + i]
+        require(type(row["seed"]) is int and row["seed"] == seed and row["correct"] is True,
+                "wrong lookup or incorrect answer")
+        require(type(row["prompt_tokens"]) is int and 32768 <= row["prompt_tokens"] <= 32896
+                and type(row["first_text_ms"]) is int and type(row["total_ms"]) is int
+                and 0 < row["first_text_ms"] <= row["total_ms"] <= 1800000, "invalid lookup measurement")
+    require(timing(rows) == result["first_text_ms"], "block timing mismatch")
+    return rows
+
+
+def compare(paths):
+    require(all(p.is_file() for p in paths) and len({(s.st_dev, s.st_ino) for s in map(Path.stat, paths)}) == 4,
+            "save the four runs in separate files")
+    a0, b0, b1, a1 = (read_block(p, i // 2) for i, p in enumerate(paths))
+    a, b = a0 + a1, b0 + b1
+    for profile in (a, b):
+        widths = [s["workspace_rows"] for s in profile if "workspace_rows" in s]
+        require(not widths or (len(widths) == len(profile) and all(type(n) is int and n == 4096 for n in widths)),
+                "workspace changed within one profile")
+    require([s["prompt_tokens"] for s in a] == [s["prompt_tokens"] for s in b], "input length mismatch")
+    before, after = timing(a), timing(b)
+    changes = [x["first_text_ms"] - y["first_text_ms"] for x, y in zip(a, b, strict=True)]
+    return {"first_text_ms": {"A": before, "B": after},
+            "b_reduction_percent": round(100 * (before["median"] - after["median"]) / before["median"], 2),
+            "b_faster_pairs": sum(d > 0 for d in changes), "ties": changes.count(0)}
 
 
 def main():
@@ -426,10 +467,19 @@ def main():
                         help="bench only, time three or six distinct 32K lookups and report the median")
     series.add_argument("--block", type=int, choices=(0, 1),
                         help="bench only, run the first (0) or last (1) three lookups from the six-prompt series")
+    series.add_argument("--compare", nargs=4, type=Path, metavar=("A0", "B0", "B1", "A1"),
+                        help="bench only, compare four saved blocks offline in run order")
     commands.add_parser("stop", prog="./stop.sh", description="Stop an idle pair, leader first.")
     args = parser.parse_args()
-    if args.action == "start" and args.mode != "bench" and (args.repeat or args.block is not None):
-        launch.error("--repeat and --block require bench")
+    if args.action == "start":
+        if args.mode != "bench" and (args.repeat or args.block is not None or args.compare):
+            launch.error("--repeat, --block and --compare require bench")
+        if args.compare:
+            try:
+                print(json.dumps(compare(args.compare)))
+            except (OSError, KeyError, TypeError, ValueError) as exc:
+                launch.error(str(exc) if type(exc) is ValueError else "could not read benchmark blocks")
+            return
     path = HERE.parent / "local.toml"
     require(path.is_file(), "copy scripts/local.example.toml to local.toml and set both hosts")
     hosts, nic = settings(path)
