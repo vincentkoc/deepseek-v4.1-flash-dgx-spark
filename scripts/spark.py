@@ -419,6 +419,7 @@ def status(hosts, bench, repeat=1, *, offset=0):
     require(activation and len(activation["units"]) == len(hosts) and all(activation["units"]),
             "need both recorded service identities before benchmarking")
     samples = []
+    started_us = time.time_ns() // 1000
     with channels(hosts, "bench", [(True, offset, repeat), (False, offset, repeat)]) as ranks:
         units, health = reports(ranks, 0, activation)
         verified, lines = rank_summary(hosts, activation, units)
@@ -447,7 +448,10 @@ def status(hosts, bench, repeat=1, *, offset=0):
     if repeat == 1:
         print(json.dumps(samples[0]))
     else:
-        print(json.dumps({"samples": samples, "first_text_ms": timing(samples)}))
+        finished_us = time.time_ns() // 1000
+        require(0 < started_us < finished_us, "controller clock moved backwards during benchmark")
+        print(json.dumps({"samples": samples, "first_text_ms": timing(samples),
+                          "started_us": started_us, "finished_us": finished_us}))
 
 
 def timing(samples):
@@ -473,13 +477,24 @@ def read_block(path, index):
                 and type(row["first_text_ms"]) is int and type(row["total_ms"]) is int
                 and 0 < row["first_text_ms"] <= row["total_ms"] <= 1800000, "invalid lookup measurement")
     require(timing(rows) == result["first_text_ms"], "block timing mismatch")
-    return rows
+    return result
 
 
 def compare(paths):
     require(all(p.is_file() for p in paths) and len({(s.st_dev, s.st_ino) for s in map(Path.stat, paths)}) == 4,
             "save the four runs in separate files")
-    a0, b0, b1, a1 = (read_block(p, i // 2) for i, p in enumerate(paths))
+    blocks = [read_block(p, i // 2) for i, p in enumerate(paths)]
+    # Both profiles use the same seeds. Check the controller's interval for
+    # each block so swapping two files cannot reverse the comparison.
+    timed = any("started_us" in b or "finished_us" in b for b in blocks)
+    if timed:
+        previous = 0
+        for block in blocks:
+            start, end = block.get("started_us"), block.get("finished_us")
+            require(type(start) is int and type(end) is int and previous < start < end,
+                    "need four complete, non-overlapping blocks in run order A0 B0 B1 A1")
+            previous = end
+    a0, b0, b1, a1 = (block["samples"] for block in blocks)
     a, b = a0 + a1, b0 + b1
     for profile in (a, b):
         widths = [s["workspace_rows"] for s in profile if "workspace_rows" in s]
@@ -488,7 +503,7 @@ def compare(paths):
     require([s["prompt_tokens"] for s in a] == [s["prompt_tokens"] for s in b], "input length mismatch")
     before, after = timing(a), timing(b)
     changes = [x["first_text_ms"] - y["first_text_ms"] for x, y in zip(a, b, strict=True)]
-    return {"first_text_ms": {"A": before, "B": after},
+    return {"first_text_ms": {"A": before, "B": after}, "block_order_checked": timed,
             "b_reduction_percent": round(100 * (before["median"] - after["median"]) / before["median"], 2),
             "b_faster_pairs": sum(d > 0 for d in changes), "ties": changes.count(0)}
 

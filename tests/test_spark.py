@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -258,9 +259,50 @@ class Compare(unittest.TestCase):
         result = json.loads(subprocess.check_output(cmd, cwd=self.paths[0].parent, text=True))
         self.assertEqual(result, dict(first_text_ms={"A": dict(min=100, median=295, max=1200),
                                                     "B": dict(min=100, median=215, max=250)},
-                                      b_reduction_percent=27.12, b_faster_pairs=4, ties=1))
+                                      block_order_checked=False, b_reduction_percent=27.12, b_faster_pairs=4, ties=1))
         a0, b0, b1, a1 = self.paths
         self.assertEqual(spark.compare([b0, a0, a1, b1])["b_reduction_percent"], -37.21)
+
+    def stamp(self):
+        for i, block in enumerate(self.blocks):
+            block.update(started_us=10 * i + 1, finished_us=10 * i + 9)
+            self.save(i)
+
+    def test_only_chronological_order_passes_with_identical_workspaces(self):
+        for block in self.blocks:
+            for row in block["samples"]:
+                row["workspace_rows"] = 4096
+        self.stamp()
+        for order in itertools.permutations(range(4)):
+            with self.subTest(order=order):
+                paths = [self.paths[i] for i in order]
+                if paths == self.paths:
+                    result = spark.compare(paths)
+                    self.assertIs(result["block_order_checked"], True)
+                    self.assertEqual(result["b_reduction_percent"], 27.12)
+                else:
+                    with self.assertRaises(ValueError):
+                        spark.compare(paths)
+
+    def test_rejects_incomplete_or_overlapping_intervals(self):
+        self.stamp()
+        with mock.patch.dict(self.blocks[0], {"started_us": True}):
+            self.save(0)
+            with self.assertRaisesRegex(ValueError, "run order"):
+                spark.compare(self.paths)
+        self.save(0)
+        for key, value in (("started_us", 8), ("started_us", 9), ("started_us", 19),
+                           ("finished_us", 10), ("finished_us", 21), ("started_us", 11.0),
+                           ("finished_us", None)):
+            with self.subTest(key=key, value=value), mock.patch.dict(self.blocks[1], {key: value}):
+                self.save(1)
+                with self.assertRaisesRegex(ValueError, "run order"):
+                    spark.compare(self.paths)
+        for key in ("started_us", "finished_us"):
+            del self.blocks[1][key]
+            self.save(1)
+            with self.assertRaisesRegex(ValueError, "run order"):
+                spark.compare(self.paths)
 
     def test_rejects_mismatched_or_incomplete_runs(self):
         a0, b0, b1, a1 = self.paths
@@ -579,7 +621,11 @@ class TwoSparks(unittest.TestCase):
 
         first = run("--block", "0")
         last = run("--block", "1")
-        self.assertEqual(first, run("--repeat", "3"))
+        repeated = run("--repeat", "3")
+        for block in (first, last, repeated):
+            self.assertLess(block["started_us"], block["finished_us"])
+        self.assertEqual(first["samples"], repeated["samples"])
+        self.assertEqual(first["first_text_ms"], repeated["first_text_ms"])
         self.assertEqual(last["first_text_ms"], dict(min=40, median=50, max=60))
         self.assertEqual(first["samples"] + last["samples"], run("--repeat", "6")["samples"])
 
