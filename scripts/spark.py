@@ -311,18 +311,25 @@ def start(hosts, nic):
     activation = dict(hosts=hosts, description=label, units=[None, None], digests=[c[-1] for c in commands],
                       prefill_4k=pair.get("prefill_4k", False))
     save("active.json", activation)
+
+    def launch(i):
+        argv = commands[i]
+        print("Starting", hosts[i], flush=True)
+        admin(hosts[i], argv[0], "--description=" + label, *argv[1:])
+        activation["units"][i] = owned(call(hosts[i], "status"), activation, i)
+        save("active.json", activation)
+
     try:
-        for i in (1, 0):
-            argv = commands[i]
-            print("Starting", hosts[i], flush=True)
-            admin(hosts[i], argv[0], "--description=" + label, *argv[1:])
-            activation["units"][i] = owned(call(hosts[i], "status"), activation, i)
-            save("active.json", activation)
+        launch(1)
+        follower_started = time.monotonic()
+        launch(0)
         print("Waiting for both ranks. First load can take several minutes.", flush=True)
         wait_ready(hosts, activation)
         # TensorFold can open the Engram tables lazily on the first forward pass.
-        require(client(hosts[0], "smoke")["correct"], "smoke test failed")
+        require(client(hosts[0], "smoke")["correct"] is True, "smoke test failed")
+        warmup_seconds = time.monotonic() - follower_started
         verify_ranks(hosts, activation, [call(host, "status", True) for host in hosts])
+        print(f"Warmup passed {warmup_seconds:.1f} s after follower start.")
         print("Ready. The leader serves http://127.0.0.1:8888/v1")
     except (Exception, KeyboardInterrupt):
         print("Startup interrupted. Check ./start.sh status before ./stop.sh.", file=sys.stderr)

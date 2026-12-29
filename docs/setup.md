@@ -76,6 +76,12 @@ return evidence of native RoCE from the current launch and close before
 the first prompt. The controller has a 30-minute limit. A broken connection
 ends the check. Use `./start.sh status` to inspect the pair.
 
+The controller [times startup](results.md#headless-restart) from the moment
+it confirms the follower is running until the leader answers `17 + 25`
+with `42`. This includes the leader launch, readiness checks, SSH and the
+warmup request. It excludes preflight and the final checks. The time
+appears only after both ranks confirm local Engram reads.
+
 In a [local test](../tests/test_spark.py), the API reported 20 pending
 checks and then readiness. The [previous loop](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/0fa0d712100b76e90bca7d0ac95952f28937be15/scripts/spark.py#L260-L274)
 requested 21 health checks and 42 rank checks over 63 separate SSH sessions.

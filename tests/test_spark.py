@@ -298,8 +298,19 @@ class TwoSparks(unittest.TestCase):
     def test_two_startup_channels_regardless_of_load_time(self):
         spark.prepare(HOSTS, "", False)
         self.warming = 20
-        with mock.patch("spark.time", spec=["sleep"]) as clock:
+        samples = []
+        timestamps = iter((10.0, 214.23))
+
+        def sample():
+            samples.append(self.events[-1])
+            return next(timestamps)
+
+        log = io.StringIO()
+        with mock.patch("spark.time", spec=["sleep", "monotonic"]) as clock, contextlib.redirect_stdout(log):
+            clock.monotonic.side_effect = sample
             spark.start(HOSTS, "")
+        self.assertEqual(samples, [(HOSTS[1], "status"), (HOSTS[0], "smoke")])
+        self.assertIn("Warmup passed 204.2 s after follower start.", log.getvalue())
         self.assertEqual(clock.sleep.call_args_list, [mock.call(10)] * 20)
         self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
         self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
@@ -464,12 +475,24 @@ class TwoSparks(unittest.TestCase):
                 spark.start(HOSTS, "")
         self.assertNotIn((HOSTS[0], "smoke"), self.events)
 
+    def test_warmup_requires_an_explicit_pass_before_reporting_time(self):
+        spark.prepare(HOSTS, "", False)
+        with contextlib.redirect_stdout(io.StringIO()) as log, contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch("spark.client", return_value={"correct": "false"}):
+                with self.assertRaisesRegex(ValueError, "smoke test failed"):
+                    spark.start(HOSTS, "")
+        self.assertNotIn("Warmup passed", log.getvalue())
+        self.assertNotIn("Ready.", log.getvalue())
+        spark.stop(HOSTS)
+
     def test_engram_required_on_both_ranks_after_warmup(self):
         spark.prepare(HOSTS, "", False)
         for rank in (0, 1):
             self.after_inference = [i != rank for i in (0, 1)]
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "Engram"):
-                spark.start(HOSTS, "")
+            with contextlib.redirect_stdout(io.StringIO()) as log, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "Engram"):
+                    spark.start(HOSTS, "")
+            self.assertNotIn("Warmup passed", log.getvalue())
             with self.assertRaisesRegex(ValueError, "verified pair"):
                 spark.status(HOSTS, True)
             self.assertNotIn("lookup", (spark.STATE / "spark-a.checks").read_text())
