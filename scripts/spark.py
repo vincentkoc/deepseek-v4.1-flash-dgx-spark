@@ -85,7 +85,7 @@ def load(name, hosts):
 
 
 def packet(host, action, args):
-    names = FILES + ["client.py"] if action in ("watch", "bench") and args[0] else FILES
+    names = FILES + ["client.py"] if action in ("watch", "bench", "snapshot") and args[0] else FILES
     files = {name: (HERE / name).read_text() for name in names}
     data = json.dumps([host, action, args, files]).encode() + b"\n"
     require(len(data) < 1 << 20, "recipe packet too large")
@@ -249,19 +249,35 @@ def read_report(proc):
 
 
 @contextlib.contextmanager
-def channels(hosts, action, *args):
-    with pair_control.time_limit(1800), contextlib.ExitStack() as stack:
+def channels(hosts, action, *args, seconds=1800):
+    with pair_control.time_limit(seconds), contextlib.ExitStack() as stack:
         ranks = []
-        for i, host in enumerate(hosts):
-            proc = stack.enter_context(pair_control.rank_process(host, BOOT, 1815))
-            proc.stdin.write(packet(host, action, [i == 0, *args]))
-            proc.stdin.flush()
-            ranks.append(proc)
-        yield ranks
+        complete = False
+        try:
+            for i, host in enumerate(hosts):
+                proc = stack.enter_context(pair_control.rank_process(host, BOOT, seconds + 15))
+                proc.stdin.write(packet(host, action, [i == 0, *args]))
+                proc.stdin.flush()
+                ranks.append(proc)
+            yield ranks
+            complete = True
+        finally:
+            # Give each worker EOF and time to remove its temporary sources
+            # even if the controller rejects a report before the next request.
+            for proc in ranks:
+                with contextlib.suppress(BrokenPipeError):
+                    proc.stdin.close()
+            for proc in ranks:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(20 if complete else 2)
         for proc in ranks:
-            proc.stdin.close()
-        for proc in ranks:
-            require(proc.wait(20) == 0 and not proc.stdout.read(1), "rank channel failed")
+            require(proc.returncode == 0 and not proc.stdout.read(1), "rank channel failed")
+
+
+def check_health(health):
+    require(isinstance(health, dict) and type(health.get("ready")) is bool
+            and type(health.get("idle")) is bool, "invalid pair health")
+    return health
 
 
 def reports(ranks, index, activation):
@@ -269,10 +285,8 @@ def reports(ranks, index, activation):
     for i, (step, unit, _) in enumerate(pair):
         require(type(step) is int and step == index, "out-of-order rank status")
         owned(unit, activation, i)
-    health = pair[0][2]
-    require(pair[1][2] is None and isinstance(health, dict) and type(health.get("ready")) is bool
-            and type(health.get("idle")) is bool, "invalid pair health")
-    return [unit for _, unit, _ in pair], health
+    require(pair[1][2] is None, "unexpected follower health")
+    return [unit for _, unit, _ in pair], check_health(pair[0][2])
 
 
 def advance(proc):
@@ -342,35 +356,42 @@ def start(hosts, nic):
         raise
 
 
-def show_ranks(hosts, activation, units):
+def rank_summary(hosts, activation, units):
+    lines = []
     verified = True
     for i, (host, unit) in enumerate(zip(hosts, units, strict=True)):
         if unit is None:
             verified = False
-            print(host, "stopped")
+            lines.append(f"{host} stopped")
             continue
         owned(unit, activation, i)
         if unit.get("prefill") == "fallback":
             verified = False
-            print(host, "using 2K prefill after a 4K allocation failure")
+            lines.append(f"{host} using 2K prefill after a 4K allocation failure")
         elif unit["roce"] and unit["engram"]:
             detail = ""
             if activation.get("prefill_4k"):
                 detail = ", 4K workspace ready" if unit.get("prefill") == "4k" else ", 4K workspace pending"
             reader = "Engram via io_uring" if unit["engram_uring"] else "Engram reader unconfirmed"
-            print(host, f"active{detail}, {reader}")
+            lines.append(f"{host} active{detail}, {reader}")
         else:
             verified = False
-            print(host, "waiting for", "Engram reads" if unit["roce"] else "native RoCE")
-    return verified
+            reason = "Engram reads" if unit["roce"] else "native RoCE"
+            lines.append(f"{host} waiting for {reason}")
+    return verified, lines
 
 
 def status(hosts, bench, repeat=1, *, offset=0):
     activation = load("active.json", hosts)
     if not bench:
-        if show_ranks(hosts, activation, [call(host, "status", True) for host in hosts]):
-            health = client(hosts[0], "health")
-            print("API", "ready" if health["ready"] else "warming or unavailable")
+        with channels(hosts, "snapshot", seconds=120) as ranks:
+            verified, lines = rank_summary(hosts, activation, [read_report(proc) for proc in ranks])
+            if verified:
+                advance(ranks[0])
+                health = check_health(read_report(ranks[0]))
+                state = "ready, idle" if health["idle"] else "ready, idle unconfirmed"
+                lines.append("API " + (state if health["ready"] else "warming or unavailable"))
+        print(*lines, sep="\n")
         return
 
     require(activation and len(activation["units"]) == len(hosts) and all(activation["units"]),
@@ -378,8 +399,9 @@ def status(hosts, bench, repeat=1, *, offset=0):
     samples = []
     with channels(hosts, "bench", offset, repeat) as ranks:
         units, health = reports(ranks, 0, activation)
-        require(show_ranks(hosts, activation, units) and health["ready"] and health["idle"],
-                "need an idle, verified pair")
+        verified, lines = rank_summary(hosts, activation, units)
+        print(*lines, sep="\n")
+        require(verified and health["ready"] and health["idle"], "need an idle, verified pair")
         print("API ready")
         for index in range(repeat):
             # One lookup per acknowledgement. Sample the follower only after

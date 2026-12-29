@@ -43,7 +43,9 @@ def health():
     ready = not h.get("warming") and (h.get("ok") is True or h.get("status") == "ok")
     if ready and MODEL not in {m["id"] for m in api("/v1/models")["data"]}:
         raise ValueError("unexpected model")
-    idle = ready and not live.get("failure") and live.get("connections") == live.get("waiting") == 0
+    # JSON false also compares equal to zero. Require actual request counts.
+    counts = (live.get("connections"), live.get("waiting"))
+    idle = ready and not live.get("failure") and all(type(x) is int and x == 0 for x in counts)
     return {"ready": ready, "idle": idle}
 
 

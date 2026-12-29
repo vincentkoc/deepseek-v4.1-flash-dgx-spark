@@ -545,6 +545,18 @@ Our pair uses one rail at MTU 1500. Nine of ten low-effort runs in the
 unspecified. The [TP=2 cable guide](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/tp2.md)
 shows how two RDMA devices can share one physical port.
 
+Our [TensorFold launcher](../scripts/rank_runtime.py) selects one device
+per Spark. If you test a dual-rail build, compare counters on both devices
+during a large transfer. For each RoCE post, Mia’s [sender and receiver](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/zig/patches-upstream/0025-roce-single-hca-32kb.patch)
+use one rail up to [4,096 padded bytes](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/zig/patches-upstream/0029-roce-single-hca-4kb.patch).
+With two rails configured, 4,112 bytes use both. A short reply alone
+can give a misleading picture of the link.
+
+An explicit [TensorFold device list](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/roce_pick.zig#L147-L163)
+takes precedence over the automatic rail count. The verbs transport reads a [GID index per device](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/roce_verbs.zig#L109-L123)
+and uses the [smaller active MTU](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/roce_verbs.zig#L367-L374)
+of each matched pair.
+
 For **ds41-fast v0.20.3** over a direct cable, check both Sparks before
 you change the network.
 

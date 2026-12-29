@@ -65,7 +65,7 @@ Look for the Python function in `choices[0].message.content`.
 
 | Command | What it does |
 | --- | --- |
-| `./start.sh status` | Check both ranks, the Engram reader and the leader’s API. |
+| `./start.sh status` | Check both ranks, Engram reads and whether the API is idle. |
 | `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--repeat 6` for a median or [compare saved blocks offline](docs/tuning.md#compare-two-profiles). |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
@@ -100,7 +100,8 @@ controller separately with the same model and engine inputs.
 - **SSH sessions.** In local controller tests, [startup](docs/setup.md#startup-checks)
   used 2 sessions for preflight (down from 4) and 2 while waiting for the
   model (down from 63 with 20 pending polls). [Six lookups](docs/setup.md#benchmark-sessions)
-  used 2, down from 27.
+  used 2, down from 27. [Status on a running pair](docs/setup.md#check-a-running-pair)
+  used 2, down from 3.
 - **NVMe.** [Engram reads](docs/results.md#engram-reads-from-nvme) with `io_uring`
   took 0.20 ms on the leader and 0.14 ms on the follower at the median
   for a batch of 32 rows per layer.

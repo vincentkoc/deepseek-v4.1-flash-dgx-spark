@@ -37,7 +37,7 @@ two addresses only.
 
 | Direction | Ports | Use |
 | --- | --- | --- |
-| Follower to leader | 29578 | TensorFold startup |
+| Follower to leader | 29578 | TensorFold startup, plans and failure detection |
 | Both directions | 50000–50255 | NCCL listeners |
 
 The [NCCL patch](../scripts/nccl_ports.py) needs the entire listener range
@@ -98,6 +98,27 @@ The [current loop](../scripts/spark.py) handled the same sequence with two.
 The test uses local processes in place of SSH and simulated API responses.
 It counts session starts during this step only. Model load time, SSH
 authentication and token throughput were outside the test.
+
+## Check a running pair
+
+Run `./start.sh status` from the checkout that started the model. It uses
+one SSH session per Spark. After the controller checks both services and
+their logs, it asks for API health over the leader’s open session. In a
+local test this took two sessions, down from
+[three](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/228331f7befab0a68ce03f05616b08f27fc5592b/scripts/spark.py#L368-L374).
+
+- **API ready, idle** means the model matched, the API reported zero
+  connections and zero waiting requests, and it reported no failure.
+- **API ready, idle unconfirmed** means the model is available but the
+  [idle check](../scripts/client.py) did not pass. Let pending work finish
+  and check again before benchmarking.
+- **API warming or unavailable** means the leader has yet to report readiness.
+
+Two established TCP connections on port 29578 can be normal on an idle
+pair. TensorFold [opens them at startup](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/bootstrap.zig#L36-L53)
+and [keeps them for plans and failure detection](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/tp.zig#L84-L95).
+Check the owning processes and both cable addresses before attributing
+those connections to the pair.
 
 ## Benchmark sessions
 

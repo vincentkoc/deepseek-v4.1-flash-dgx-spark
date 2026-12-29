@@ -100,6 +100,21 @@ def status(prove=False):
     return unit
 
 
+def snapshot(leader):
+    print(json.dumps(status(True)), flush=True)
+    if leader:
+        # The controller checks both service identities before asking the
+        # leader for health. EOF means the pair was incomplete.
+        channel = sys.stdin.buffer
+        require(select.select([channel], [], [], 90)[0], "status controller stopped responding")
+        request = channel.read(1)
+        if request:
+            require(request == b"?", "invalid status request")
+            from client import health
+
+            print(json.dumps(health()), flush=True)
+
+
 def watch(leader):
     if leader:
         from client import health
@@ -295,6 +310,9 @@ def prepare(plan, expected):
 def dispatch(host, action, args):
     require(socket.gethostname() == host and os.getuid() == os.getgid() == 1000
             and Path(pwd.getpwuid(1000).pw_dir) == Path.home(), "wrong Spark or user")
+    if action == "snapshot":
+        snapshot(*args)
+        return
     if action == "watch":
         watch(*args)
         return
