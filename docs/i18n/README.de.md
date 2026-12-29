@@ -72,7 +72,9 @@ Die Python-Funktion findest du in `choices[0].message.content`.
 
 ## Gemessene Leistung
 
-Über eine einzelne Verbindung mit 200 Gb/s haben wir bei der Erzeugung von Fließtext **55.46 Tokens/s** für einen einzelnen Stream und **insgesamt 85.52 Tokens/s** für zwei Streams gemessen. Beide Werte sind Mediane aus sechs Durchläufen im warmen Zustand, jeweils vom ersten bis zum letzten Textfragment gemessen. In einem separaten Test fand das Modell den richtigen Code aus 12 Zeichen in einer Eingabe mit 122,923 Tokens.
+Mit [4K-Prefill](../../README.md#measured-performance) kam der erste Text bei 32K Eingabetokens im Median nach **11,324 s** statt nach 12,962 s mit 2K. In je sechs Messrunden auf einer einzelnen 200-Gb/s-Verbindung erreichten wir bei der Textgenerierung mit 4K **55,1 Tokens/s** für einen Client und **insgesamt 85,8 Tokens/s** für zwei Clients.
+
+In einem separaten Test fand das Modell den richtigen Code aus 12 Zeichen in einer Eingabe mit 122.923 Tokens.
 
 Für diese Tests auf der Hardware haben wir das Startprogramm unserer lokalen Installation verwendet. Die portablen Skripte verwenden dieselben Eingaben für Modell und Engine und die Standardversion von OpenSSH. Die portable Steuerungssoftware haben wir separat getestet.
 
