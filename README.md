@@ -112,6 +112,9 @@ with the same model and engine inputs.
   fell from 615.72 to 356.51 s on ARM64 with a four-CPU quota. On a Mac,
   [checking both ranks together](docs/setup.md#final-checks-on-both-sparks)
   cut the median from 394.1 to 200.8 ms for a 384 MiB test.
+  [Resuming a 40 MiB shard](docs/results.md#resuming-a-shard-on-the-follower)
+  with 32 MiB saved took 62.79 ms instead of 119.47 ms in a local Linux ARM64
+  receiver test. This excludes network time.
 - **ArcFlash.** We [built both versions](docs/results.md#compiling-on-a-separate-arm64-builder)
   in 28 min 11 s on a separate ARM64 machine, compiling the SM121 kernels
   once. [Packaging on a Spark](docs/results.md#packaging-arcflash-on-a-spark) took

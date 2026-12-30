@@ -612,6 +612,29 @@ those files. Keep the two lists private.
 
 </details>
 
+## Resuming a shard on the follower
+
+The follower checks each saved byte against the broadcast before it appends
+anything. Comparing a Python byte string with a memory view was slow on large
+blocks. The receiver now checks the full slice with `bytes.startswith`. A short
+read or a mismatch still stops the transfer. The sender still sends every block.
+
+We timed `receive_file` with a 40 MiB shard and the first 32 MiB already on
+disk. Each cell shows the median of six runs after a warmup. We alternated
+which version ran first in each pair.
+
+| ARM64 host | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Linux, Python 3.11, tmpfs | 119.47 ms | 62.79 ms | −47.4% |
+| macOS, Python 3.15, local disk | 158.75 ms | 46.78 ms | −70.5% |
+
+A local stand-in supplied 32 MiB blocks in the recipe’s host buffer. The timer
+included the append, `fsync`, SHA-256 reread and publication. We also checked
+the published bytes after each run. Resumes just below and above the block
+boundary won all six pairs on each host. Fresh files skip the comparison and
+showed no consistent gain (56.36 → 55.30 ms on Linux, 226.11 → 252.33 ms on
+macOS). These timings exclude the GPU, network and model inference.
+
 ## CPU planning time
 
 When preparing a new profile, TensorFold works out which GPU kernels

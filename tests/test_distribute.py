@@ -1,9 +1,9 @@
 import hashlib
 import os
-from pathlib import Path
-from types import SimpleNamespace
 import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import distribute
@@ -49,13 +49,41 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.data)
         self.assertFalse(self.partial.exists())
 
+    def test_resume_exact_block_tail_and_complete_file(self):
+        for length in (1, 5, 6, 12, len(self.data)):
+            with self.subTest(length=length):
+                self.partial.touch(mode=0o600)
+                self.partial.write_bytes(self.data[:length])
+                self.receive()
+                self.assertEqual(self.path.read_bytes(), self.data)
+                self.assertFalse(self.partial.exists())
+                self.path.unlink()
+
     def test_resume_rejects_corruption(self):
+        for length in (1, 5, 6, 12, len(self.data)):
+            with self.subTest(length=length):
+                saved = self.data[:length - 1] + b"\x00"
+                self.partial.touch(mode=0o600)
+                self.partial.write_bytes(saved)
+                with self.assertRaisesRegex(ValueError, "prefix"):
+                    self.receive()
+                self.assertEqual(self.partial.read_bytes(), saved)
+                self.assertFalse(self.path.exists())
+
+    def test_resume_rejects_short_read_before_append(self):
         self.partial.touch(mode=0o600)
-        self.partial.write_bytes(b"wrong")
-        with self.assertRaisesRegex(ValueError, "prefix"):
-            self.receive()
+        self.partial.write_bytes(self.data[:4])
+        pair = Remote(self.data)
+        send = pair.send
+
+        def truncate(count):
+            send(count)
+            os.truncate(self.partial, 3)
+
+        with patch.object(pair, "send", truncate), self.assertRaisesRegex(ValueError, "prefix"):
+            distribute.receive_file(pair, self.path, len(self.data), self.digest)
+        self.assertEqual(self.partial.read_bytes(), self.data[:3])
         self.assertFalse(self.path.exists())
-        self.assertEqual(self.partial.read_bytes(), b"wrong")
 
     def test_rejects_digest_mismatch(self):
         with self.assertRaisesRegex(ValueError, "digest"):
@@ -83,9 +111,9 @@ class TransferTest(unittest.TestCase):
         minimum = len(self.data) + (8 << 30)
         pair = Remote(self.data)
         with patch.object(distribute.shutil, "disk_usage", return_value=SimpleNamespace(free=minimum)), \
-                patch.object(distribute, "consensus", return_value=b"\x01\x01") as calls:
-            with self.assertRaisesRegex(ValueError, "insufficient disk"):
-                distribute.distribute(pair, self.root, "model", [self.file])
+                patch.object(distribute, "consensus", return_value=b"\x01\x01") as calls, \
+                self.assertRaisesRegex(ValueError, "insufficient disk"):
+            distribute.distribute(pair, self.root, "model", [self.file])
         self.assertEqual(calls.call_count, 1)
         self.assertEqual(pair.stream, self.data)
         self.assertFalse(self.partial.exists())
