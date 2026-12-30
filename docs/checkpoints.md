@@ -419,11 +419,33 @@ output directory must be new and outside both inputs.
 python3 -I -B scripts/plus.py "$MIA_DIR" "$PLUS_DIR" "$WORK/plus-trial"
 ```
 
-The tool checks the Mia index and both source shards, copies Plus-Ten
-and checks all 51 files. It adds one shard, reads it back and updates
-only the copy's index. Keep the printed SHA-256 values for the new
-shard and index. Use `$WORK/plus-trial/model` as ArcFlash's `MODEL_DIR`
-on success. The normal launcher keeps using Mia.
+The tool checks the Mia index and both source shards. Two workers copy
+Plus-Ten files and hash each copy as it finishes. Once all 51 files pass,
+the tool adds one shard, reads it back and updates the copy's index.
+Keep the printed SHA-256 values for the new shard and index. Use
+`$WORK/plus-trial/model` as ArcFlash's `MODEL_DIR` on success.
+The normal launcher keeps using Mia.
+
+<details>
+<summary>How much time did the second worker save?</summary>
+
+| Synthetic shards | [One worker](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/4661eb9ac741f2d379c9804487de021c6f67ae63/scripts/plus.py#L118-L123), ms | Two workers, ms | Median reduction |
+| --- | ---: | ---: | ---: |
+| 45 × 1 MiB | 26.26 (25.25–31.41) | 16.85 (14.85–24.02) | 35.9% |
+| 8 × 8 MiB | 35.69 (33.05–37.27) | 19.51 (18.63–22.05) | 45.3% |
+
+We timed the full `prepare` call, including the projection and index
+checks, on Linux ARM64 with two CPUs and Python 3.11.2. Both directories
+were on tmpfs. The files used synthetic bytes and the [small projection
+fixture](../tests/test_plus.py). The full checkpoint on NVMe may behave
+differently.
+
+Each cell shows the median (minimum–maximum) over 16 runs. After warmup
+we alternated ABBA and BAAB blocks, starting with one worker. Each run
+used a fresh output directory. All output hashes matched, all source
+files stayed unchanged and all 64 timed runs passed.
+
+</details>
 
 ## Which path to try
 

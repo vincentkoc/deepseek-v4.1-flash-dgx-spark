@@ -1,5 +1,6 @@
 """Make a separate Plus-Ten 1214 copy with the six Mia Engram projections."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -116,9 +117,14 @@ def prepare(mia, plus, output):
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         target = Path(tmp)
         hashes = {INDEX: PLUS_INDEX}
-        for name in sorted(names):
+
+        def copy(name):
             shutil.copyfile(plus / name, target / name)
-            hashes[name] = digest(target / name)
+            return name, digest(target / name)
+
+        # Wait for both copies before checking the inventory or discarding the staging directory.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            hashes.update(pool.map(copy, sorted(names)))
         lines = "".join(f"{hashes[name]}  {name}\n" for name in sorted(hashes))
         require(hashlib.sha256(lines.encode()).hexdigest() == PLUS, "Plus-Ten copy mismatch")
         added, sha = write_shard(target / EXTRA, parts)

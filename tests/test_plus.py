@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -92,6 +93,23 @@ class ProjectionCopy(unittest.TestCase):
     def test_bad_copy_is_never_published(self):
         self.write(self.stock / "main.safetensors", b"wrong")
         with self.assertRaisesRegex(ValueError, "copy mismatch"):
+            self.run_copy()
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_concurrent_readback_failure_discards_staged_files(self):
+        # Force the first two checks to overlap. A worker error must reach
+        # the caller only after the pool releases the staging directory.
+        readers = threading.Barrier(2, timeout=5)
+        digest = plus.digest
+
+        def readback(path):
+            if path.name in ("LICENSE", "chat_template.jinja"):
+                readers.wait()
+                if path.name == "LICENSE":
+                    raise OSError("readback failed")
+            return digest(path)
+
+        with patch.object(plus, "digest", readback), self.assertRaisesRegex(OSError, "readback failed"):
             self.run_copy()
         self.assertEqual(list(self.output.iterdir()), [])
 
