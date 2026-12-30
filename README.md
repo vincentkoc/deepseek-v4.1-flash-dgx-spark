@@ -87,8 +87,8 @@ full routing and DSpark, thinking off. We timed prose from first to last
 text. We used our own launcher and tested the portable controller separately
 with the same model and engine inputs.
 
-- **Code with reasoning.** At low effort, [five Go prompts](docs/results.md#spark-model-bench)
-  with 4K prefill reached a median 78.06 tokens/s including reasoning.
+- **Code with reasoning.** On [five Go prompts from Protocol 5](docs/results.md#spark-model-bench),
+  4K prefill and low effort reached a median 78.06 tokens/s including reasoning.
   Median wait was 0.39 s for the first token and 46.85 s for visible code.
 - **Edits.** Drafting cut the median from 5.520 to 1.620 s.
   [All six Python renames](docs/results.md#exact-edits) passed both ways.
