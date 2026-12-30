@@ -176,7 +176,9 @@ class TestRebuild(unittest.TestCase):
         out = root / "rebuilt"
         self.assertTrue(reap.rebuild(src, out)["verified"])
         self.assertEqual((out / "model" / name).read_bytes(), target)
-        self.assertEqual(len(ranges), 5)  # Two header reads and the three gate tensors.
+        # All three gate tensors touch in this fixture, in reverse fingerprint order.
+        self.assertEqual(len(ranges), 3)
+        self.assertEqual(ranges[-1], (len(target) - 256 * (10240 + 2 + 4), len(target)))
         self.assertLess(sum(b - a for a, b in ranges), len(target))
         self.assertEqual((src / name).read_bytes(), parent)
         with self.assertRaisesRegex(ValueError, "new output"):

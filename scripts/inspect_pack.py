@@ -94,17 +94,40 @@ def check_routers(header, n, layers):
             require(header[base + key]["shape"] == shape, f"router shape mismatch in layer {layer}")
 
 
-def fingerprints(fetch, path, base, header, layer, count):
-    # Only the two related EXL3 packs use this path. Hash each gate row together
-    # with both biases so a valid-looking router permutation cannot hide a stale bias.
-    columns = []
-    for key, dtype, width in (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4)):
+def tensor_ranges(fetch, path, base, spans):
+    """Combine adjacent payloads without requesting gaps or crossing the range budget."""
+    groups = []
+    start = end = 0
+    for a, b, key in sorted((a, b, key) for key, (a, b) in spans.items()):
+        require(type(a) is int and type(b) is int and end <= a < b <= a + (16 << 20), "bad tensor span")
+        if not groups or a != end or b - start > 16 << 20:
+            groups.append([])
+            start = a
+        groups[-1].append((a, b, key))
+        end = b
+
+    data = {}
+    for group in groups:
+        start, stop = group[0][0], group[-1][1]
+        block = memoryview(fetch(path, base + start, base + stop))
+        require(len(block) == stop - start, "short tensor")
+        for a, b, key in group:
+            data[key] = block[a - start:b - start]
+    return data
+
+
+def router(fetch, path, base, header, layer, count):
+    # Hash each weight row together with both biases, regardless of their order on disk.
+    fields = (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4))
+    spans = {}
+    for key, dtype, width in fields:
         spec = header[f"layers.{layer}.ffn.gate.{key}"]
         a, b = spec["data_offsets"]
-        require(spec["dtype"] == dtype and 0 <= a < b and b - a == width * count, "gate layout")
-        data = fetch(path, base + a, base + b)
-        columns.append([data[i:i + width] for i in range(0, len(data), width)])
-    return [hashlib.sha256(b"".join(row)).digest() for row in zip(*columns, strict=True)]
+        require(spec["dtype"] == dtype and b - a == width * count, "gate layout")
+        spans[key] = a, b
+    data = tensor_ranges(fetch, path, base, spans)
+    columns = [[data[k][i:i + width] for i in range(0, len(data[k]), width)] for k, _, width in fields]
+    return [hashlib.sha256(b"".join(row)).digest() for row in zip(*columns, strict=True)], data
 
 
 def retained(parent, child):
@@ -116,17 +139,17 @@ def retained(parent, child):
 
 
 def expert(fetch, path, base, header, layer, slot):
-    tensors = {}
+    specs = {}
     for projection in ("w1", "w2", "w3"):
         for part in FIELDS["mul1"]:
             key = f"{projection}.{part}"
             spec = header[f"layers.{layer}.ffn.experts.{slot}.{key}"]
             a, b = spec["data_offsets"]
             require(0 <= a < b <= a + (8 << 20), "expert tensor range")
-            data = fetch(path, base + a, base + b)
-            require(len(data) == b - a, "short tensor")
-            tensors[key] = (spec["dtype"], spec["shape"], hashlib.sha256(data).digest())
-    return tensors
+            specs[key] = spec
+    data = tensor_ranges(fetch, path, base, {k: v["data_offsets"] for k, v in specs.items()})
+    return {key: (spec["dtype"], spec["shape"], hashlib.sha256(data[key]).digest())
+            for key, spec in specs.items()}
 
 
 def count_payload(header, totals, widths, by_expert):
@@ -246,7 +269,7 @@ def probe(name, known, routers=False, rows=None, *, headers=False):
             count_payload(header, result["payload_bytes"], widths, by_expert)
         if rows is not None:
             for layer in layers:
-                gate = fingerprints(fetch, path, len(raw), header, layer, result["experts"])
+                gate = router(fetch, path, len(raw), header, layer, result["experts"])[0]
                 # Keep only the two sample headers until we know the original expert IDs.
                 read = partial(expert, fetch, path, len(raw), header, layer) if layer in SAMPLES else None
                 rows[layer] = gate, read
@@ -281,7 +304,7 @@ if __name__ == "__main__":
     parser.add_argument("--routers", action="store_true", help="check router and both bias shapes on every layer")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--headers", action="store_true", help="count payload bytes and check uniform expert widths from all headers")
-    mode.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~370 MiB)")
+    mode.add_argument("--lineage", action="store_true", help="check REAP routers, biases and two experts against Mia (~357 MiB)")
     args = parser.parse_args()
     if args.lineage and args.pack != ["reap"]:
         parser.error("--lineage requires just the reap pack")

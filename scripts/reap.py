@@ -13,7 +13,7 @@ import tempfile
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from inspect_pack import INDEX, catalog, fingerprints, read_header, retained
+from inspect_pack import INDEX, catalog, read_header, retained, router
 from plus import digest, identity
 from stage import BUFFER, check_dir, checked_file, manifest, require
 
@@ -36,15 +36,11 @@ def projection(layer, name, read, fetch, length):
     gates = {}
     order = []
 
-    def router(path, start, stop):
-        gates[start] = fetch(path, start, stop)
-        require(len(gates[start]) == stop - start, "short gate")
-        return gates[start]
-
-    # The last shard contains draft tensors. Only backbone expert IDs change.
+    # The final shard contains draft tensors. Only backbone expert IDs change.
     if layer < 40:
-        order = retained(fingerprints(read, name, len(original), source, layer, 384),
-                         fingerprints(router, name, len(target), dest, layer, 256))
+        parent = router(read, name, len(original), source, layer, 384)[0]
+        child, gates = router(fetch, name, len(target), dest, layer, 256)
+        order = retained(parent, child)
     yield target
     cursor = 0
     for key, spec in sorted(dest.items(), key=lambda item: item[1]["data_offsets"][0]):
@@ -52,9 +48,9 @@ def projection(layer, name, read, fetch, length):
         require(cursor == a < b <= length - len(target), "noncontiguous output")
         cursor = b
         if key.startswith(f"layers.{layer}.ffn.gate."):
-            raw = gates.pop(len(target) + a)
+            raw = gates.pop(key.removeprefix(f"layers.{layer}.ffn.gate."))
             require(len(raw) == b - a, "wrong gate span")
-            yield raw
+            yield bytes(raw)
             continue
         if match := EXPERT.fullmatch(key):
             slot = int(match[2])

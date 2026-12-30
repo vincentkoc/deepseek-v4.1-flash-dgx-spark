@@ -198,6 +198,52 @@ class TestPacks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "payload span"):
                 packs.count_payload(header, {"other": 0}, {}, {})
 
+    def test_adjacent_ranges_preserve_offsets_without_reading_gaps(self):
+        data = b"header" + b"ab" + b"gap" + b"cdef"
+        reads = []
+
+        def fetch(path, start, stop):
+            reads.append((path, start, stop))
+            return data[start:stop]
+
+        parts = packs.tensor_ranges(fetch, "shard", 6, {"b": (7, 9), "a": (0, 2), "c": (5, 7)})
+        self.assertEqual(reads, [("shard", 6, 8), ("shard", 11, 15)])
+        self.assertEqual(parts, {"a": b"ab", "c": b"cd", "b": b"ef"})
+
+    def test_range_budget_splits_only_between_tensors(self):
+        limit = 16 << 20
+        reads = []
+
+        def fetch(path, start, stop):
+            reads.append((start, stop))
+            return bytes(stop - start)
+
+        packs.tensor_ranges(fetch, "shard", 8, {0: (0, 1), 1: (1, limit), 2: (limit, limit + 1)})
+        self.assertEqual(reads, [(8, 8 + limit), (8 + limit, 9 + limit)])
+
+    def test_bad_ranges_fail_before_fetch(self):
+        for spans in ([(0, 2), (1, 3)], [(1, 2), (1, 2)], [(0, 0)], [(-1, 1)], [(0, (16 << 20) + 1)]):
+            with self.subTest(spans=spans), self.assertRaises(ValueError):
+                packs.tensor_ranges(lambda *_: self.fail("unexpected read"), "shard", 8, dict(enumerate(spans)))
+
+    def test_gate_rows_keep_logical_order_and_require_both_biases(self):
+        prefix = "layers.0.ffn.gate."
+        weight = b"w" * 10240
+        header = {prefix + "weight": {"dtype": "F16", "data_offsets": [9, 9 + len(weight)]},
+                  prefix + "bias": {"dtype": "F16", "data_offsets": [7, 9]},
+                  prefix + "bias_vl": {"dtype": "F32", "data_offsets": [0, 4]}}
+        buf = b"header" + b"view" + b"gap" + b"hi" + weight
+
+        def fetch(_, a, b):
+            return buf[a:b]
+
+        rows, fields = packs.router(fetch, "shard", 6, header, 0, 1)
+        self.assertEqual(rows, [hashlib.sha256(weight + b"hiview").digest()])
+        self.assertEqual(fields, {"weight": weight, "bias": b"hi", "bias_vl": b"view"})
+        buf = buf[:-1]
+        with self.assertRaisesRegex(ValueError, "short tensor"):
+            packs.router(fetch, "shard", 6, header, 0, 1)
+
     def test_exact_parent_rows_and_both_biases(self):
         def rows(n, bad=None):
             spec = {}
@@ -205,7 +251,7 @@ class TestPacks(unittest.TestCase):
             for k, dtype, w in (("weight", "F16", 10240), ("bias", "F16", 2), ("bias_vl", "F32", 4)):
                 spec[f"layers.5.ffn.gate.{k}"] = {"dtype": dtype, "data_offsets": [len(buf)-6, len(buf)-6+n*w]}
                 buf += b"".join((i + int(k == bad)).to_bytes(w, "little") for i in range(n))
-            return packs.fingerprints(lambda _, a, b: buf[a:b], "a", 6, spec, 5, n)
+            return packs.router(lambda _, a, b: buf[a:b], "a", 6, spec, 5, n)[0]
 
         parent = rows(384)
         self.assertEqual(packs.retained(parent, rows(256)), list(range(256)))

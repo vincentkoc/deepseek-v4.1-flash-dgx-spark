@@ -102,6 +102,8 @@ with the same model and engine inputs.
   raised one stream’s text rate by 10% but changed all 18 prose replies.
   [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves 61.38 GiB
   of expert weights. We [checked all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia).
+  The [online lineage check](docs/checkpoints.md#check-the-retained-experts)
+  used **288 shard reads instead of 448** for the same bytes.
 - **NVMe.** For 32 rows per layer, median [Engram reads](docs/results.md#engram-reads-from-nvme)
   with `io_uring` took 0.20 ms on the leader and 0.14 ms on the follower.
   In one [session replay test](docs/results.md#session-replay-from-nvme), six disk restores
