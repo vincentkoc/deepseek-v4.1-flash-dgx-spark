@@ -71,7 +71,9 @@ def receive_file(pair, dest, size, digest):
             data = memoryview(pair.host)[:n]
             if existing:
                 prefix = min(existing, n)
-                require(out.read(prefix) == data[:prefix], "resume prefix differs")
+                # read() returns at most prefix bytes. Matching the full slice
+                # rejects short reads and compares the buffer in one pass.
+                require(out.read(prefix).startswith(data[:prefix]), "resume prefix differs")
                 data = data[prefix:]
                 existing -= prefix
             while data:
