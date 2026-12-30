@@ -736,16 +736,32 @@ and confirmed it was unchanged.
 
 One run per build. Upload and packaging each include SSH authorization
 and startup. The total runs from controller launch through exit, including
-checks on both ranks and cleanup. It excludes opening the shared SSH
-session. We checked both executable hashes in the archive. Packaging
-doesn’t run the compiler or start the model.
+checks on both ranks and cleanup. It excludes opening the SSH session
+and checks that run before launch or after exit. We verified both
+executable hashes in the archive. Packaging doesn’t run the compiler
+or start the model.
 
-For the 384-expert run, the 11 SSH operations took 79.25 s in total.
-Four intervals explain most of the remaining 233.97 s. We measured
-53.81 s before the first operation, 63.47 s between the first checks
-and upload, 41.11 s between the next checks and packaging, and 56.71 s
-from the last job timestamp to controller exit. These intervals
-include local checks. We haven’t isolated the cost of each check.
+<details>
+<summary>Where did the rest of the time go?</summary>
+
+We timed 11 SSH commands per job from authorization to exit. One
+uploaded the input and another ran the job. The other nine checked
+the pair and access before upload, before work and after work.
+Time outside SSH includes local checks and controller shutdown.
+Totals use unrounded times.
+
+| Job | Upload | Remote work | SSH checks | Outside SSH | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Package 384 | 3.05 s | 14.08 s | 62.12 s | 233.97 s | 313.22 s |
+| Quality 4K | 2.53 s | 39.19 s | 62.23 s | 260.41 s | 364.36 s |
+| Quality 8K | 4.33 s | 37.95 s | 74.96 s | 637.94 s | 755.17 s |
+
+In the Quality 8K run, 637.94 s of 755.17 s fell outside SSH.
+We used a newer controller version. We measured 208.88 s before
+the first command and 183.13 s between the second round of checks
+and the build command. The build itself took about as long as 4K.
+
+</details>
 
 ### Do the four profiles need different Triton kernels?
 
@@ -771,14 +787,17 @@ token map and rotary position tables. It can reuse saved kernel plans
 when the planner and signatures match. The saved results don’t show which
 path ran. We [timed CPU planning separately](#cpu-planning-time).
 
-| Profile | Variants | Files | Archive (bytes) | Build | Total |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Quality 4K | 106 | 118 | 62,275,911 | 39.19 s | 364.36 s |
+| Profile | Variants | Files | Archive (bytes) | Build | Total | Available (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quality 4K | 106 | 118 | 62,275,911 | 39.19 s | 364.36 s | 11,369 |
+| Quality 8K (8,064 rows) | 106 | 118 | 62,275,920 | 37.95 s | 755.17 s | 11,280 |
 
 One run per profile. Build covers the remote command, including SSH
 authorization and startup. Total uses the same controller clock as
-packaging. The file count excludes the checksum list. These checks
-don’t measure first-token latency or decode speed.
+packaging. The file count excludes the checksum list. Available is the
+lowest host `MemAvailable` sample on the leader, rounded down to MiB.
+We sampled at startup and about every three seconds during the build.
+These checks don’t measure first-token latency or decode speed.
 
 ## Packaging ds41-fast
 
