@@ -259,33 +259,52 @@ def build(prefill_4k):
 
 def archive(kind, item):
     require(kind in KINDS and re.fullmatch("[a-f0-9]{64}", item["sha256"])
-            and 0 < item["bytes"] < 2 << 30, "bad archive")
+            and type(item["bytes"]) is int and 0 < item["bytes"] < 2 << 30, "bad archive")
     prefix = "assets" if kind == "assets" else "release"
     return ROOT / (prefix + "-" + item["sha256"] + ".tar.gz")
 
 
-def copy_release(kind, item, receiving):
-    dest = archive(kind, item)
-    if not receiving:
-        require(private(dest).st_size == item["bytes"], "wrong archive size")
-        with dest.open("rb") as source:
+def send_releases(releases):
+    for kind, item in releases.items():
+        path = archive(kind, item)
+        require(private(path).st_size == item["bytes"], "wrong archive size")
+        with path.open("rb") as source:
             shutil.copyfileobj(source, sys.stdout.buffer, 1 << 20)
-        return
+
+
+def receive_releases(releases):
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     private(ROOT, directory=True)
-    with tempfile.NamedTemporaryFile(dir=ROOT) as tmp:
-        left = item["bytes"]
-        while left:
-            chunk = sys.stdin.buffer.read(min(left, 1 << 20))
-            require(chunk, "short release")
-            tmp.write(chunk)
-            left -= len(chunk)
-        require(not sys.stdin.buffer.read(1), "oversized release")
-        tmp.flush()
-        os.fsync(tmp.fileno())
-        require(sha_file(Path(tmp.name)) == item["sha256"], "corrupt transfer")
-        if not os.path.lexists(dest):
-            os.link(tmp.name, dest)
+    missing = {}
+    for kind in KINDS:
+        item = releases[kind]
+        dest = archive(kind, item)
+        if os.path.lexists(dest):
+            require(private(dest).st_size == item["bytes"] and sha_file(dest) == item["sha256"],
+                    "cached release changed")
+        else:
+            missing[kind] = dest
+    print(json.dumps(list(missing)), flush=True)
+    with contextlib.ExitStack() as stack:
+        staged = {}
+        for kind in missing:
+            item = releases[kind]
+            tmp = stack.enter_context(tempfile.NamedTemporaryFile(dir=ROOT))
+            left = item["bytes"]
+            while left:
+                chunk = sys.stdin.buffer.read(min(left, 1 << 20))
+                require(chunk, "short release")
+                tmp.write(chunk)
+                left -= len(chunk)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            staged[kind] = Path(tmp.name)
+            require(sha_file(staged[kind]) == item["sha256"], "corrupt transfer")
+        # Publish only after all digests, the sender exit and the final EOF.
+        require(sys.stdin.buffer.read(2) == b"!", "incomplete release transfer")
+        for kind, dest in missing.items():
+            os.link(staged[kind], dest)
+    print("true")
 
 
 def install_all(releases):
@@ -320,9 +339,12 @@ def dispatch(host, action, args):
         benchmark(*args)
         return
     if action == "send":
-        copy_release(*args, False)
+        send_releases(*args)
         return
-    actions = {"check": inspect_host, "build": build, "receive": lambda *a: copy_release(*a, True),
+    if action == "receive":
+        receive_releases(*args)
+        return
+    actions = {"check": inspect_host, "build": build,
                "install": install_all, "pack": pack, "prepare": prepare, "status": status}
     with contextlib.redirect_stdout(sys.stderr):
         result = actions[action](*args)

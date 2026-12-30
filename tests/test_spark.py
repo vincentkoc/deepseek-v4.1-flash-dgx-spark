@@ -234,6 +234,107 @@ class Transport(unittest.TestCase):
                 self.assertEqual(client.health(), dict(ready=True, idle=idle))
 
 
+class ReleaseRelay(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.contents = dict(engine=b"binary\n\x00", collectives=b"\xff" * ((1 << 20) + 1), assets=b"!")
+        self.items = {k: dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                      for k, data in self.contents.items()}
+        self.data = b"".join(self.contents.values())
+
+    def test_cold_partial_and_cached(self):
+        # Launch the real framed workers locally. Substitute only the Spark dispatch
+        # (hostname and uid checks) and each worker's home directory.
+        def local(host, *args):
+            self.assertIn(spark.BOOT, args)
+            boot = spark.BOOT.replace("node.dispatch(host,action,args)",
+                                      "getattr(node, action + '_releases')(*args)")
+            home = self.root / host
+            home.mkdir(exist_ok=True)
+            return [sys.executable, "-I", "-B", "-c",
+                    f"import os\nos.environ['HOME'] = {str(home)!r}\n" + boot]
+
+        leader, follower = [self.root / host / "models/deepseek-1214" for host in HOSTS]
+        leader.mkdir(parents=True, mode=0o700)
+        with mock.patch.object(node, "ROOT", leader):
+            paths = {k: node.archive(k, item) for k, item in self.items.items()}
+        for k, path in paths.items():
+            path.write_bytes(self.contents[k])
+            path.chmod(0o600)
+        for missing in (3, 1, 0):
+            with self.subTest(missing=missing), mock.patch.object(spark.pair_control, "ssh_command", local):
+                with mock.patch.object(spark, "packet", wraps=spark.packet) as packet:
+                    spark.relay(HOSTS, self.items)
+                self.assertEqual(packet.call_count, 2 if missing else 1)
+                targets = {k: follower / path.name for k, path in paths.items()}
+                self.assertEqual(set(follower.iterdir()), set(targets.values()))
+                for k, path in targets.items():
+                    self.assertEqual(path.read_bytes(), self.contents[k])
+                    self.assertEqual(path.stat().st_nlink, 1)
+                if missing == 3:
+                    targets["assets"].unlink()
+                    paths["engine"].unlink()
+                    paths["collectives"].unlink()
+
+    def test_uncommitted_or_corrupt_batch_leaves_no_archives(self):
+        for stream in (self.data[:-1], self.data, self.data + b"!x", self.data + b"?!",
+                       self.data[:-1] + b"z!", b"z" + self.data[1:] + b"!"):
+            with mock.patch.object(node, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(stream))):
+                with self.assertRaises(ValueError):
+                    node.receive_releases(self.items)
+            self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_bad_cached_copy_stops_before_request(self):
+        with mock.patch.object(node, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()) as reply:
+            dest = node.archive("assets", self.items["assets"])
+            dest.write_bytes(b"?")
+            dest.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "cached release"):
+                node.receive_releases(self.items)
+            self.assertEqual(reply.getvalue(), "")
+            self.assertEqual(dest.read_bytes(), b"?")
+
+    def test_invalid_size_cannot_start_a_route(self):
+        with mock.patch.object(spark.pair_control, "rank_process") as worker:
+            for size in (True, -1, 0, 3.0, 2 << 30):
+                with self.subTest(size=size), self.assertRaisesRegex(ValueError, "runtime archives"):
+                    spark.relay(HOSTS, {**self.items, "assets": dict(bytes=size)})
+            worker.assert_not_called()
+
+    def test_controller_rejects_invalid_requests_and_broken_streams(self):
+        for request in (["unknown"], ["engine", "engine"], ["assets", "engine"], "engine", None):
+            with self.subTest(request=request), self.assertRaisesRegex(ValueError, "release request"):
+                self.simulate(request)
+        for payload, code in ((self.data[:-1], 0), (self.data + b"!", 0), (self.data, 1)):
+            with self.subTest(size=len(payload), code=code), self.assertRaises(ValueError):
+                self.simulate(list(self.items), payload, code)
+        for reply, code in ((b"", 0), (b"1\n", 0), (b"true\nx", 0), (b"true\n", 1)):
+            with self.subTest(reply=reply, code=code), self.assertRaises(ValueError):
+                self.simulate([], reply=reply, receiver=code)
+
+    def simulate(self, request, payload=None, sender=0, reply=b"true\n", receiver=0):
+        @contextlib.contextmanager
+        def worker(host, *args, **kwargs):
+            if host == HOSTS[0]:
+                self.assertIsNotNone(payload)
+                data, code = payload, sender
+            else:
+                data, code = json.dumps(request).encode() + b"\n" + reply, receiver
+            with io.BytesIO(data) as out, io.BytesIO() as inp:
+                stream = mock.Mock(wraps=inp)
+                try:
+                    yield mock.Mock(stdin=stream, stdout=out, wait=lambda *args: code)
+                finally:
+                    if host == HOSTS[1] and payload is not None:
+                        self.assertNotIn(mock.call(b"!"), stream.write.call_args_list)
+
+        with mock.patch.object(spark.pair_control, "rank_process", worker):
+            spark.relay(HOSTS, self.items)
+
+
 class Compare(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -761,7 +862,7 @@ class TwoSparks(unittest.TestCase):
         self.key.assert_called_once_with(*HOSTS)
         self.nodes[0]["key"] = self.nodes[1]["key"] = True
         self.assertEqual(self.copy.call_count, 3)
-        self.assertEqual(self.relay.call_count, 3)
+        self.relay.assert_called_once_with(HOSTS, {k: dict(sha256="a" * 64, bytes=100) for k in node.KINDS})
         spark.start(HOSTS, "")
         spark.status(HOSTS, True)
         spark.stop(HOSTS)

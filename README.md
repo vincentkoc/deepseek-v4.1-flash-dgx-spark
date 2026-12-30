@@ -128,7 +128,10 @@ with the same model and engine inputs.
   0.25 ms per synthetic region on Linux ARM64. We still need to time
   [native expert reads](docs/tuning.md#native-expert-io) during inference.
   [Try v0.21.0](docs/tuning.md#native-server) with the same native packs.
-- **Controller.** Local tests needed two SSH sessions for
+- **Controller.** [Copying the runtime](docs/setup.md#copying-runtime-archives)
+  used two SSH sessions instead of six in local tests. With a full cache,
+  the follower verified the archives in one session with no retransmission.
+  The controller used two sessions for
   [20 pending polls](docs/setup.md#startup-checks) and two for
   [six lookups](docs/setup.md#benchmark-sessions), down from 63 and 27.
   Compression cut preflight input by 66.6%. The 32K check used one

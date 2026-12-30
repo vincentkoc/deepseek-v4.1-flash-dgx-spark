@@ -67,6 +67,31 @@ rank key and caches under `$HOME/models/deepseek-1214`. Retain the archives
 for startup verification. The controller provisions one shared rank key
 when both copies are absent. It refuses a half-provisioned pair.
 
+### Copying runtime archives
+
+The follower checks the size and SHA-256 of each saved archive against
+the leader’s build record. If a copy differs, preparation stops. Otherwise
+the follower requests only the missing files. The controller uses one SSH
+session to check the follower and opens one to the leader only if needed.
+Both Sparks still verify the runtime before installation.
+
+We tested the [relay](../scripts/spark.py) with three binary files totaling
+8 MiB. The [previous controller](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/0b87ee987cc37e6ec9f556ae8e7989fbf30be488/scripts/spark.py#L168-L170)
+opened six sessions and sent all 8 MiB in every case.
+
+| Already on the follower | Sessions | Archive bytes sent |
+| --- | ---: | ---: |
+| Nothing | 2 | 8,388,608 |
+| Engine and NCCL | 2 | 4,194,306 |
+| Engine, NCCL and compiled assets | 1 | 0 |
+
+We substituted local processes for SSH on macOS and Linux ARM64.
+Each platform ran three blocks in old, new, new, old order for each case,
+after one warmup per version. All 72 measured transfers passed the file
+checks. The counts cover only this step. They exclude the recipe messages,
+model weights and Engram tables. The [relay tests](../tests/test_spark.py)
+also cover interrupted transfers and corrupt cached files.
+
 ### Final checks on both Sparks
 
 After the last copy, each Spark reads about 293 GiB from its own drive.
