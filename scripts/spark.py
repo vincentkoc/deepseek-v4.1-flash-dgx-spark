@@ -108,7 +108,7 @@ def load(name, hosts):
 
 
 def packet(host, action, args):
-    leader = action == "warmup" or (action in ("watch", "bench", "snapshot") and args[0])
+    leader = action == "warmup" or (action in ("watch", "bench", "snapshot", "before_stop") and args[0])
     names = CORE + EXTRA_FILES.get(action, ())
     if leader:
         names += ("client.py",)
@@ -127,12 +127,6 @@ def remote(host):
 
 def call(host, action, *args):
     return json.loads(subprocess.check_output(remote(host), input=packet(host, action, args)))
-
-
-def client(host, command, *args):
-    cmd = ssh_command(host, "/usr/bin/python3", "-I", "-B", "-c", (HERE / "client.py").read_text(),
-                      host, command, *args)
-    return json.loads(subprocess.check_output(cmd, stdin=subprocess.DEVNULL, timeout=145))
 
 
 def relay(hosts, releases):
@@ -265,19 +259,29 @@ def owned(unit, activation, rank):
 
 def stop(hosts):
     activation = load("active.json", hosts)
-    units = [call(host, "status") for host in hosts]
-    for rank, unit in enumerate(units):
-        if unit:
-            owned(unit, activation, rank)
 
-    for rank, host in enumerate(hosts):
-        unit = call(host, "status")
-        if unit:
-            require(units[rank] and owned(unit, activation, rank) == owned(units[rank], activation, rank),
-                    "service changed")
-            if rank == 0:
-                require(client(host, "health")["idle"], "leader is busy or warming, check status first")
-            admin(host, "/usr/bin/systemctl", "stop", rank_unit.UNIT)
+    def identity(rank, unit):
+        return None if unit is None else owned(unit, activation, rank)
+
+    # Check both owners before asking for a fresh leader identity and idle
+    # state. Both read-only channels must exit cleanly before either stop.
+    with channels(hosts, "before_stop", seconds=120) as ranks:
+        initial = [identity(i, read_report(proc)) for i, proc in enumerate(ranks)]
+        advance(ranks[0])
+        leader = identity(0, read_report(ranks[0]))
+        if leader is not None:
+            require(leader == initial[0], "service changed")
+            advance(ranks[0])
+            health = check_health(read_report(ranks[0]))
+            require(health["ready"] and health["idle"], "leader is busy or warming, check status first")
+
+    command = ("/usr/bin/systemctl", "stop", rank_unit.UNIT)
+    if leader is not None:
+        admin(hosts[0], *command)
+    follower = identity(1, call(hosts[1], "status"))
+    if follower is not None:
+        require(follower == initial[1], "service changed")
+        admin(hosts[1], *command)
     require(all(call(host, "status") is None for host in hosts), "service still present")
     if activation:
         (STATE / "active.json").unlink()

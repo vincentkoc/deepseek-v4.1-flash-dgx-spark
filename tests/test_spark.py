@@ -17,6 +17,7 @@ import zlib
 import client
 import node
 import spark
+import transport
 
 HOSTS = ("spark-a", "spark-b")
 PROGRAMS = [hashlib.sha256(host.encode()).hexdigest() for host in HOSTS]
@@ -61,15 +62,15 @@ class Transport(unittest.TestCase):
 
     def test_control_packets_exclude_build_inputs_and_only_leader_uses_client(self):
         core = {"node.py", "rank_unit.py", "release.py"}
-        for action in ("status", "install", "send", "receive", "watch", "bench", "snapshot", "warmup"):
+        for action in ("status", "install", "send", "receive", "watch", "bench", "snapshot", "before_stop", "warmup"):
             for i, host in enumerate(HOSTS):
                 if i and action == "warmup":
                     continue
-                args = [i == 0] if action in ("watch", "bench", "snapshot") else []
+                args = [i == 0] if action in ("watch", "bench", "snapshot", "before_stop") else []
                 with self.subTest(host=host, action=action):
                     data = spark.packet(host, action, args)
                     files = json.loads(zlib.decompress(data[4:]))[3]
-                    client = i == 0 and action in ("watch", "bench", "snapshot", "warmup")
+                    client = i == 0 and action in ("watch", "bench", "snapshot", "before_stop", "warmup")
                     self.assertEqual(set(files), core | {"client.py"} if client else core)
 
     def test_release_stream_starts_after_recipe(self):
@@ -469,11 +470,15 @@ class TwoSparks(unittest.TestCase):
         self.after_inference = [True, True]
         stack.enter_context(mock.patch("spark.call", side_effect=self.call))
         self.admin = stack.enter_context(mock.patch("spark.admin", side_effect=self.sudo))
-        stack.enter_context(mock.patch("spark.client", side_effect=self.client))
+        self.direct = stack.enter_context(mock.patch("spark.ssh_command", side_effect=self.validate_host))
         self.relay = stack.enter_context(mock.patch("spark.relay"))
         self.key = stack.enter_context(mock.patch("spark.rank_key.create"))
         self.copy = stack.enter_context(mock.patch("spark.pair_control.run_pair"))
         stack.enter_context(mock.patch("spark.transfer.prepare", return_value=b"worker"))
+
+    def validate_host(self, host, *args):
+        self.assertEqual(args, ("true",))
+        return transport.ssh_command(host, *args)
 
     def call(self, host, action, *args):
         i = HOSTS.index(host)
@@ -512,11 +517,6 @@ class TwoSparks(unittest.TestCase):
             self.units[i] = None
             self.events.append((host, "stop"))
 
-    def client(self, host, action, *args):
-        self.assertEqual(host, HOSTS[0])
-        self.assertEqual(action, "health")
-        return dict(ready=True, idle=self.idle)
-
     def watch_command(self, host, *args):
         self.assertIn(args[2], ("1815s", "135s", "7215s", "160s"))
         self.assertEqual(args, ("/usr/bin/timeout", "--kill-after=12s", args[2],
@@ -539,7 +539,8 @@ class TwoSparks(unittest.TestCase):
         # local workers. Stand in for systemd and the leader's loopback API.
         fixture = f"""    import node
     assert host == {host!r}
-    assert {args[2]!r} == {{"prepare": "7215s", "snapshot": "135s", "warmup": "160s"}}.get(action, "1815s")
+    timeouts = {{"prepare": "7215s", "snapshot": "135s", "before_stop": "135s", "warmup": "160s"}}
+    assert {args[2]!r} == timeouts.get(action, "1815s")
     if action == "warmup":
         assert not args and {rank} == 0
     elif action != "prepare":
@@ -579,6 +580,19 @@ class TwoSparks(unittest.TestCase):
             (Path.home() / "health.check").touch(exist_ok=False)
             return dict(ready=not {self.warming}, idle={self.idle}) if {fault!r} != "bad-health" else dict(ready=True)
         client.health = summary
+    if action == "before_stop":
+        original = {unit!r}
+        updated = dict(original, MainPID="999") if {fault!r} == "changed" else original
+        observations = iter((original, updated))
+        def inspect(prove=False):
+            assert not prove
+            return next(observations)
+        node.status = inspect
+        if args[0]:
+            def idle():
+                (Path.home() / "stop.health").touch()
+                return dict(ready={fault!r} != "warming", idle=1 if {fault!r} == "bad-health" else {self.idle})
+            client.health = idle
     if action == "bench":
         log = Path.home() / (host + ".checks")
         log.write_text("")
@@ -623,9 +637,9 @@ class TwoSparks(unittest.TestCase):
         for self.warming, self.idle, detail in ((0, True, "ready, idle"), (0, False, "ready, idle unconfirmed"),
                                                (1, False, "warming or unavailable")):
             self.watch.reset_mock()
-            with contextlib.redirect_stdout(io.StringIO()) as log, mock.patch("spark.client") as separate:
+            with contextlib.redirect_stdout(io.StringIO()) as log:
                 spark.status(HOSTS, False)
-            separate.assert_not_called()
+            self.direct.assert_not_called()
             self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
             self.assertEqual(log.getvalue().splitlines()[-1], "API " + detail)
             (spark.STATE / "health.check").unlink()
@@ -711,6 +725,7 @@ class TwoSparks(unittest.TestCase):
                         spark.start(HOSTS, "")
                     self.assertNotIn((HOSTS[0], "smoke"), self.events)
                     self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
+                    self.faults.clear()
                     spark.stop(HOSTS)
 
     def test_open_tables_on_first_inference(self):
@@ -957,6 +972,71 @@ class TwoSparks(unittest.TestCase):
                 spark.prepare(HOSTS, "", False)
         self.assertEqual(set(a for _, a in self.events), {"check"})
 
+    def test_stop_uses_seven_connections_including_both_admin_calls(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        self.watch.reset_mock()
+        self.events.clear()
+        with mock.patch("spark.call", wraps=self.call) as once:
+            spark.stop(HOSTS)
+        self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
+        self.assertEqual(once.call_args_list, [mock.call(h, "status") for h in (HOSTS[1], *HOSTS)])
+        self.assertEqual(self.events[2:], [(HOSTS[0], "stop"), (HOSTS[1], "status"),
+                                           (HOSTS[1], "stop"), (HOSTS[0], "status"), (HOSTS[1], "status")])
+        self.assertTrue((spark.STATE / "stop.health").is_file())
+        self.direct.assert_not_called()
+
+    def test_stop_recheck_requires_a_separate_health_request(self):
+        for data, count in ((b"", 1), (b"?", 2), (b"??", 2)):
+            with (self.subTest(request=data), mock.patch("node.sys.stdin", buffer=io.BytesIO(data)),
+                  mock.patch("node.select.select", return_value=([1], [], [])),
+                  mock.patch("node.status", return_value=None) as status,
+                  mock.patch("client.health", return_value={}) as health):
+                node.snapshot(True, stopping=True)
+                self.assertEqual(status.call_args_list, [mock.call(prove=False)] * count)
+                self.assertEqual(health.call_count, int(data == b"??"))
+
+    def test_stop_channel_failure_preserves_the_pair(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        self.admin.reset_mock()
+        receipt = spark.STATE / "active.json"
+        before = receipt.read_bytes()
+        for rank, fault, reason in ((0, "changed", "replaced"), (0, "bad-health", "pair health"),
+                                    (0, "warming", "busy"), (1, "partial", "incomplete"),
+                                    (1, "extra", "channel failed"), (0, "exit", "channel failed")):
+            with self.subTest(rank=rank, fault=fault):
+                self.faults = {HOSTS[rank]: fault}
+                health = spark.STATE / "stop.health"
+                health.unlink(missing_ok=True)
+                with self.assertRaisesRegex(ValueError, reason):
+                    spark.stop(HOSTS)
+                if fault in ("changed", "partial"):
+                    self.assertFalse(health.exists())
+                self.admin.assert_not_called()
+                self.assertEqual(receipt.read_bytes(), before)
+                self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
+
+    def test_stop_rechecks_the_follower_after_stopping_the_leader(self):
+        spark.prepare(HOSTS, "", False)
+        spark.start(HOSTS, "")
+        # Even a partial receipt still needs matching observations.
+        active = spark.load("active.json", HOSTS)
+        active["units"][1] = None
+        spark.save("active.json", active)
+
+        def replace(host, *args):
+            self.assertEqual(host, HOSTS[0])
+            self.sudo(host, *args)
+            self.units[1]["MainPID"] = "998"
+
+        self.admin.side_effect = replace
+        with self.assertRaisesRegex(ValueError, "service changed"):
+            spark.stop(HOSTS)
+        self.assertIsNone(self.units[0])
+        self.assertIsNotNone(self.units[1])
+        self.assertTrue((spark.STATE / "active.json").is_file())
+
     def test_busy_or_replaced_never_stops(self):
         spark.prepare(HOSTS, "", False)
         self.key.assert_not_called()
@@ -984,6 +1064,7 @@ class TwoSparks(unittest.TestCase):
         spark.stop(HOSTS)
         self.assertEqual(self.units, [None, None])
         self.assertEqual(self.events.count((HOSTS[1], "stop")), 1)
+        self.assertFalse((spark.STATE / "stop.health").exists())
 
     def test_restart_after_reboot_replaces_receipt(self):
         spark.prepare(HOSTS, "", False)

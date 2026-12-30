@@ -145,7 +145,8 @@ with the same model and engine inputs.
   [Readiness checks](docs/setup.md#startup-checks) took two sessions for
   20 pending polls, down from 63. The warmup prompt and both final checks
   took two more, down from three. [Six lookups](docs/setup.md#benchmark-sessions)
-  used two sessions, down from 27.
+  used two sessions, down from 27. [Stopping an idle pair](docs/setup.md#stop-an-idle-pair)
+  took seven sessions, down from nine.
   Sending only the files each command needs cut the compressed input by
   57% for preflight and 74% for status and the six lookups.
   The 32K check used one tokenizer call instead of two.

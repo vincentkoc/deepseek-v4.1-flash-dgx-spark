@@ -187,9 +187,9 @@ receives the API client. Build scripts travel only during the leader build.
 
 | Input for both Sparks | [Previous worker](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/2d159b93bb3e0349582ac1b674ba3e39d1cf5e0d/scripts/spark.py#L98-L107) | [Per-command worker](../scripts/spark.py) | Reduction |
 | --- | ---: | ---: | ---: |
-| Startup preflight | 89,945 B | 38,582 B | 57.1% |
-| `./start.sh status` | 92,997 B | 24,070 B | 74.1% |
-| `./start.sh bench --repeat 6` | 93,008 B | 24,083 B | 74.1% |
+| Startup preflight | 89,945 B | 38,714 B | 57.0% |
+| `./start.sh status` | 92,997 B | 24,219 B | 74.0% |
+| `./start.sh bench --repeat 6` | 93,008 B | 24,231 B | 73.9% |
 
 We added the lengths of both [recipe packets](../tests/test_spark.py),
 including the four-byte headers. Both versions used compression level 3,
@@ -247,6 +247,24 @@ pair. TensorFold [opens them at startup](https://github.com/ashhart/TensorFold/b
 and [keeps them for plans and failure detection](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/tp.zig#L84-L95).
 Check the owning processes and both cable addresses before attributing
 those connections to the pair.
+
+## Stop an idle pair
+
+Run `./stop.sh` from the checkout that started the pair. The controller
+checks both services, asks the leader to confirm its identity again and
+checks for active and waiting requests. Both counts must be zero, and
+both connections must close successfully before the controller stops
+the leader. It then rechecks the follower, stops it and confirms that
+both services are gone. If only the follower started,
+the same command can stop it without a working API on the leader.
+
+For two running, idle ranks this took **seven SSH sessions**, down from
+[nine](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/ba89411e2c63880037c0c768b38ed1c515eece9c/scripts/spark.py#L266-L284).
+The leader’s second check and API request share its first connection.
+Each privileged stop still has a separate session. We counted launches
+in eight paired Linux ARM64 trials using local processes in place of
+SSH, systemd and the API. Both versions ran six service checks and one
+idle check in every trial. We didn’t time authentication or model shutdown.
 
 ## Benchmark sessions
 
