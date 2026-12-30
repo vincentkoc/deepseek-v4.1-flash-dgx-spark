@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import rank_unit
+from stage import manifest
 import transfer
 
 
@@ -41,7 +42,7 @@ class WorkerTest(unittest.TestCase):
                              hashlib.sha256(transfer.prepare(job, *self.args, data)).digest())
 
     def test_self_contained_rank(self):
-        model = rank_unit.manifest((rank_unit.HERE / "weights.lock.json").read_bytes())["model"]["files"]
+        model = manifest((rank_unit.HERE / "weights.lock.json").read_bytes())["model"]["files"]
         inputs = {name: dict(stamp="a" * 64, files=files)
                   for name, files in (("model", model), ("tables-r1", self.items))}
         verified = dict(entrypoint="b" * 64, files=1, bytes=100)
@@ -50,7 +51,7 @@ class WorkerTest(unittest.TestCase):
         plan = dict(rank=1, host="follower", network=["link0", "hca0", 3], seal="d" * 64,
                     flags={}, inputs=inputs, releases=releases)
         # Pin only the fixture flags. Let the renderer validate the full rank plan.
-        with patch.object(rank_unit, "PROFILE", hashlib.sha256(b"{}").hexdigest()):
+        with patch("rank_runtime.PROFILE", hashlib.sha256(b"{}").hexdigest()):
             code = rank_unit.render(plan)
         dispatch = ast.parse(code).body[-1]
         self.assertIsInstance(dispatch, ast.Try)

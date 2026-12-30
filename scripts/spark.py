@@ -31,9 +31,21 @@ from release import private, require
 from transport import ssh_command
 
 STATE = HERE.parent / ".spark"
-FILES = """node.py bundle.py engine_config.py sources.py offline.py stage.py release.py
-collective.py check_rank.py pack_tables.py rank_unit.py rank_runtime.py runtime.lock.json
-weights.lock.json nccl_ports.py planner.patch build.sh build_nccl.sh prepare_aot.sh finish_assets.sh""".split()
+# Service queries, archive relay and install only need the core worker.
+# Keep these groups in sync with the local imports in node and rank_unit.
+CORE = ("node.py", "rank_unit.py", "release.py")
+RUNTIME = ("collective.py", "rank_runtime.py")
+TABLES = ("check_rank.py", "pack_tables.py", "weights.lock.json")
+EXTRA_FILES = {
+    "check": RUNTIME,
+    "pack": TABLES,
+    "prepare": RUNTIME + TABLES + ("stage.py",),
+    "build": RUNTIME + (
+        "bundle.py", "engine_config.py", "sources.py", "offline.py", "stage.py",
+        "weights.lock.json", "runtime.lock.json", "nccl_ports.py", "planner.patch",
+        "build.sh", "build_nccl.sh", "prepare_aot.sh", "finish_assets.sh",
+    ),
+}
 
 # Read exactly one bounded frame. A release or a watch command can already
 # be buffered on the same stream when the worker starts.
@@ -97,7 +109,9 @@ def load(name, hosts):
 
 def packet(host, action, args):
     leader = action == "warmup" or (action in ("watch", "bench", "snapshot") and args[0])
-    names = FILES + ["client.py"] if leader else FILES
+    names = CORE + EXTRA_FILES.get(action, ())
+    if leader:
+        names += ("client.py",)
     # Only the named sources go to a rank. Keep settings and keys local.
     files = {name: (HERE / name).read_text() for name in names}
     data = json.dumps([host, action, args, files]).encode()

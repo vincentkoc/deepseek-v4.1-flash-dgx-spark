@@ -29,22 +29,48 @@ def node_info(i):
 
 class Transport(unittest.TestCase):
     def test_isolated_guest_packet_imports_every_dependency(self):
-        data = spark.packet(HOSTS[0], "status", [])
-        self.assertEqual(int.from_bytes(data[:4], "big"), len(data) - 4)
-        plain = zlib.decompress(data[4:])
-        self.assertLess(len(data), len(plain) // 2)
-        files = json.loads(plain)[3]
-        self.assertIn("nccl_ports.py", files)
-        self.assertNotIn("local.toml", files)
-        self.assertNotIn("spark.py", files)
-        self.assertEqual(files["weights.lock.json"].encode(), node.WEIGHTS)
-        # Replace only the final dispatch. Execute the exact import, extraction and framing path.
-        boot = spark.BOOT.replace("node.dispatch(host,action,args)", "print(node.rank_unit.UNIT)")
-        with tempfile.TemporaryDirectory() as directory:
-            p = subprocess.check_output([sys.executable, "-I", "-B", "-c", boot], input=data,
-                                        env={**os.environ, "HOME": directory})
-            self.assertEqual(p.strip().decode(), spark.rank_unit.UNIT)
-            self.assertFalse(list(Path(directory).iterdir()))
+        for action, modules in (
+            ("status", ""), ("install", ""), ("check", "rank_runtime collective"),
+            ("pack", "pack_tables"), ("prepare", "rank_runtime stage pack_tables check_rank"),
+            ("build", "bundle engine_config offline sources stage rank_runtime"),
+        ):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as directory:
+                data = spark.packet(HOSTS[0], action, [])
+                self.assertEqual(int.from_bytes(data[:4], "big"), len(data) - 4)
+                plain = zlib.decompress(data[4:])
+                self.assertLess(len(data), len(plain) // 2)
+                files = json.loads(plain)[3]
+                self.assertNotIn("local.toml", files)
+                self.assertNotIn("spark.py", files)
+                if action in ("build", "pack", "prepare"):
+                    self.assertEqual(files["weights.lock.json"].encode(), node.WEIGHTS.read_bytes())
+                else:
+                    self.assertNotIn("weights.lock.json", files)
+                if action == "build":
+                    for name in ("runtime.lock.json", "nccl_ports.py", "planner.patch", "build.sh",
+                                 "build_nccl.sh", "prepare_aot.sh", "finish_assets.sh"):
+                        self.assertIn(name, files)
+                # Import the deferred modules from the extracted frame in a fresh interpreter.
+                imports = ", ".join(["rank_unit", *modules.split()])
+                probe = f"import {imports}; print(node.rank_unit.UNIT)"
+                boot = spark.BOOT.replace("node.dispatch(host,action,args)", probe)
+                p = subprocess.check_output([sys.executable, "-I", "-B", "-S", "-c", boot], input=data,
+                                            env={**os.environ, "HOME": directory})
+                self.assertEqual(p.strip().decode(), spark.rank_unit.UNIT)
+                self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_control_packets_exclude_build_inputs_and_only_leader_uses_client(self):
+        core = {"node.py", "rank_unit.py", "release.py"}
+        for action in ("status", "install", "send", "receive", "watch", "bench", "snapshot", "warmup"):
+            for i, host in enumerate(HOSTS):
+                if i and action == "warmup":
+                    continue
+                args = [i == 0] if action in ("watch", "bench", "snapshot") else []
+                with self.subTest(host=host, action=action):
+                    data = spark.packet(host, action, args)
+                    files = json.loads(zlib.decompress(data[4:]))[3]
+                    client = i == 0 and action in ("watch", "bench", "snapshot", "warmup")
+                    self.assertEqual(set(files), core | {"client.py"} if client else core)
 
     def test_release_stream_starts_after_recipe(self):
         tail = b"\x00\xff\n?" * 4096

@@ -140,8 +140,9 @@ with the same model and engine inputs.
   20 pending polls, down from 63. The warmup prompt and both final checks
   took two more, down from three. [Six lookups](docs/setup.md#benchmark-sessions)
   used two sessions, down from 27.
-  Compression cut preflight input by 66.6%. The 32K check used one
-  tokenizer call instead of two.
+  Sending only the files each command needs cut the compressed input by
+  57% for preflight and 74% for status and the six lookups.
+  The 32K check used one tokenizer call instead of two.
 
 </details>
 
