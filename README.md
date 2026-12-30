@@ -116,8 +116,8 @@ with the same model and engine inputs.
   in 28 min 11 s on a separate ARM64 machine, compiling the SM121 kernels
   once. [Packaging on a Spark](docs/results.md#packaging-arcflash-on-a-spark) took
   14.08 s for 384 experts, 313.22 s with upload and checks.
-  The [Quality 4K kernel bundle](docs/results.md#preparing-arcflash-assets)
-  took 39.19 s to build, 364.36 s including checks.
+  [Building the kernel bundles](docs/results.md#preparing-arcflash-assets) took
+  39.19 s for Quality 4K and 37.95 s for Quality 8K. Both had 106 variants.
   We haven’t timed inference with these builds yet.
 - **Native.** [Packaging ds41-fast](docs/results.md#packaging-ds41-fast)
   took 5.87 s on a Spark, 115.02 s with upload and checks.
