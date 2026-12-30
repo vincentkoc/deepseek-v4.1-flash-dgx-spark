@@ -9,9 +9,9 @@ backbone layer. That reads up to 40 more headers per model.
 With `--headers`, the checker reads every indexed header once. It also
 checks all router shapes. The seven 1214 packs below took about 200 MiB
 in indexes, configs and headers.
-The optional lineage check reads the router rows, biases and two
-sampled experts from Mia and REAP, about 370 MiB total. It keeps the
-samples in memory.
+
+Use `--lineage reap` to [check the retained experts](#check-the-retained-experts)
+against Mia. It reads about 357 MiB over HTTPS and keeps the samples in memory.
 
 ```sh
 python3 -I -B scripts/inspect_pack.py mia jay plus beast sfx reap native
@@ -48,11 +48,30 @@ and 259 vision keys. The [check](../scripts/inspect_pack.py) verifies
 all three projections per routed expert and compares a sample header
 against the index. On `reap`, all 40 router matrices had shape
 `[256, 5120]` and both sets of biases had shape `[256]` per layer.
+
+### Check the retained experts
+
 All **10,240 retained router rows** matched unique rows in Mia, including
 the text and vision biases. The `--lineage` check follows two of these
 matches through all three expert projections. In layer 5, slot 127 maps to
 Mia slot 186. In layer 34, slot 255 maps to Mia slot 382. All 24 sampled
 tensors matched.
+
+On the pinned releases, `--lineage reap` made **288 shard range requests**,
+down from 448 (−35.7%). We fetched the samples once and replayed those
+bytes through the previous reader. Both covered exactly 348,526,423 shard
+bytes. The counts exclude redirects, model listings, indexes and configs.
+
+| Shard data | Previous reads | Current reads |
+| --- | ---: | ---: |
+| Header lengths and headers | 160 | 160 |
+| Router weights and both biases | 240 | 120 |
+| Two experts from each pack | 48 | 8 |
+
+The reader combines adjacent tensors up to 16 MiB, then splits them at
+the original offsets. In REAP layer 5, the text bias sits next to the router
+weights. The vision bias needs a separate read. The same code reads the
+routers when [rebuilding the pack](#make-a-reap-copy-from-mia).
 
 To compare the full selection, check `mapping_sha256`. We hashed the original
 Mia slot IDs in layer order, then in REAP slot order within each layer. Each
