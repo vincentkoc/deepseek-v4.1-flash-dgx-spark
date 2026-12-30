@@ -57,11 +57,11 @@ class BuildTest(unittest.TestCase):
         flags = {"TF_TP_WORLD": "2"}
         previous = os.umask(0o077)
         self.addCleanup(os.umask, previous)
-        with patch.object(node, "ROOT", self.root), patch.object(node.stage, "run"), \
-                patch.object(node.subprocess, "run") as docker, patch.object(node.sources, "fetch", fetch), \
-                patch.object(node.bundle, "pack"), patch.object(node.offline, "build", compile_fixture), \
-                patch.object(node.engine_config, "render", return_value=flags), \
-                patch.object(node.rank_unit, "PROFILE", sha(json.dumps(flags, separators=(",", ":")).encode())), \
+        with patch.object(node, "ROOT", self.root), patch("stage.run"), \
+                patch.object(node.subprocess, "run") as docker, patch("sources.fetch", fetch), \
+                patch.object(bundle, "pack"), patch("offline.build", compile_fixture), \
+                patch.object(engine_config, "render", return_value=flags), \
+                patch("rank_runtime.PROFILE", sha(json.dumps(flags, separators=(",", ":")).encode())), \
                 contextlib.redirect_stdout(io.StringIO()):
             result = node.build(False)
             self.assertEqual(set(result["releases"]), set(node.KINDS))
@@ -102,7 +102,7 @@ class BuildTest(unittest.TestCase):
             self.inputs[i] = before
 
     def test_planner_patch_is_pinned_separately_from_the_source_tree(self):
-        self.assertIn("planner.patch", spark.FILES)
+        self.assertIn("planner.patch", spark.EXTRA_FILES["build"])
         data = (bundle.HERE / "planner.patch").read_bytes()
         pin = json.loads(bundle.LOCK.read_bytes())["planner_patch_sha256"]
         self.assertEqual(sha(data), pin)

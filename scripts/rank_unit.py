@@ -6,17 +6,17 @@ from pathlib import Path
 import re
 import socket
 
-HERE = Path(__file__).resolve().parent
-from check_rank import SPANS, ROWSIZE, assets
-from pack_tables import inventory
-from rank_runtime import PROFILE, PROFILE_4K, check_assets, weight_stamp
 from release import private, require, sha_file
-from stage import manifest, run as stage_files
 
+HERE = Path(__file__).resolve().parent
 UNIT = "tf-deepseek-1214.service"
 
 
 def validate(plan):
+    from check_rank import ROWSIZE, SPANS
+    from rank_runtime import PROFILE, PROFILE_4K
+    from stage import manifest
+
     rank = plan["rank"]
     require(type(rank) is int and rank in (0, 1), "rank")
     require(re.fullmatch("[a-z][a-z0-9-]{0,62}", plan["host"]), "host")
@@ -135,6 +135,11 @@ def service_argv(root, digest):
 
 def prepare_local(root, plan, expected):
     """Rehash the inputs on this rank. Expected tables come from the leader's verified packer."""
+    from check_rank import assets
+    from pack_tables import inventory
+    from rank_runtime import check_assets, weight_stamp
+    from stage import manifest, run as stage_files
+
     rank = plan["rank"]
     require(os.getuid() == 1000 and socket.gethostname() == plan["host"]
             and type(rank) is int and rank in (0, 1), "wrong host")

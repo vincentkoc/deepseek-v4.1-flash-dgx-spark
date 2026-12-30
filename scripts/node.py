@@ -17,20 +17,12 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
-import bundle
-import engine_config
-import offline
-import pack_tables
 import rank_unit
-import sources
-import stage
-from collective import cable
-from rank_runtime import available
 from release import install, private, require, sha_file
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path.home() / "models/deepseek-1214"
-WEIGHTS = (HERE / "weights.lock.json").read_bytes()
+WEIGHTS = HERE / "weights.lock.json"
 KINDS = ("engine", "collectives", "assets")
 
 
@@ -39,6 +31,8 @@ def read(*args):
 
 
 def link(interface):
+    from collective import cable
+
     choices = []
     for path in Path("/sys/class/infiniband").glob("*/ports/1/gids/*"):
         try:
@@ -184,6 +178,8 @@ def program_hash(digest):
 
 
 def inspect_host(interface, leader, digest):
+    from rank_runtime import available
+
     preparing = digest is None
     require(sys.version_info >= (3, 11), "Python 3.11 or newer required")
     require(platform.machine() == "aarch64" and platform.system() == "Linux", "Linux arm64 required")
@@ -213,9 +209,16 @@ def inspect_host(interface, leader, digest):
 
 
 def build(prefill_4k):
+    import bundle
+    import engine_config
+    import offline
+    import sources
+    import stage
+    from rank_runtime import PROFILE, PROFILE_4K
+
     # Stage and verify all weights before packing or distributing anything.
-    stage.run(ROOT, WEIGHTS, stage.GROUPS, False, 4)
-    profile = rank_unit.PROFILE_4K if prefill_4k else rank_unit.PROFILE
+    stage.run(ROOT, WEIGHTS.read_bytes(), stage.GROUPS, False, 4)
+    profile = PROFILE_4K if prefill_4k else PROFILE
     receipt = ROOT / ("build-" + profile[:16] + ".json")
     if receipt.exists():
         private(receipt)
@@ -326,8 +329,10 @@ def install_all(releases):
 
 
 def pack(releases):
+    import pack_tables
+
     engine = ROOT / "runtime" / ("engine-" + releases["engine"]["sha256"])
-    return pack_tables.pack_tables(ROOT, engine, WEIGHTS)
+    return pack_tables.pack_tables(ROOT, engine, WEIGHTS.read_bytes())
 
 
 def prepare(plan, expected):

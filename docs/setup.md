@@ -181,11 +181,23 @@ execution. In local tests this took two SSH sessions for preflight,
 down from [four](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/6643cbeafd50471d017aa3e0501bccbca31ee804/scripts/spark.py#L300-L310).
 Changing either launcher blocked both starts.
 
-The controller compresses the recipe before sending it. In a separate
-two-host preflight test, this reduced the input to the local workers
-from 265,871 to 88,732 bytes (−66.6%). We counted the recipe and its
-header. The SSH command and protocol overhead are separate. A following
-release archive travels unchanged on the same stream.
+The controller sends each rank a compressed Python worker. Status and
+benchmark checks need three files on the follower. The leader also
+receives the API client. Build scripts travel only during the leader build.
+
+| Input for both Sparks | [Previous worker](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/2d159b93bb3e0349582ac1b674ba3e39d1cf5e0d/scripts/spark.py#L98-L107) | [Per-command worker](../scripts/spark.py) | Reduction |
+| --- | ---: | ---: | ---: |
+| Startup preflight | 89,945 B | 38,582 B | 57.1% |
+| `./start.sh status` | 92,997 B | 24,070 B | 74.1% |
+| `./start.sh bench --repeat 6` | 93,008 B | 24,083 B | 74.1% |
+
+We added the lengths of both [recipe packets](../tests/test_spark.py),
+including the four-byte headers. Both versions used compression level 3,
+the test hostnames, an empty interface and the test launcher digests.
+These local counts exclude SSH overhead and replies. They measure bytes
+sent to start the workers. A following release archive travels unchanged.
+In an [earlier test](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/2d159b93bb3e0349582ac1b674ba3e39d1cf5e0d/docs/setup.md#startup-checks),
+compression alone cut preflight input from 265,871 to 88,732 bytes (66.6%).
 
 While the model loads, the controller opens one read-only SSH session per
 Spark. Every ten seconds it checks both service invocations. The leader
