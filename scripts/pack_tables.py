@@ -1,4 +1,5 @@
 """Build and verify local NVMe tables with TensorFold's two-rank layout."""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -51,6 +52,18 @@ def inventory(folder, rank):
             for k in sorted(hashes)]
 
 
+def verify_sources(source, required):
+    # Check every size before starting either 100 GB read. Match digests in lock order.
+    paths = []
+    for item in required:
+        path = source / item["name"]
+        require(private(path).st_size == item["bytes"], "invalid source file")
+        paths.append(path)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for actual, item in zip(pool.map(sha_file, paths), required, strict=True):
+            require(actual == item["sha256"], "invalid source file")
+
+
 def pack_tables(root, engine, lock):
     require(os.getuid() != 0 and hashlib.sha256(lock).hexdigest() == LOCK, "wrong user or lock")
     device = private(root, directory=True).st_dev
@@ -64,10 +77,7 @@ def pack_tables(root, engine, lock):
     directory = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for item in required:
-            path = source / item["name"]
-            require(private(path).st_size == item["bytes"] and sha_file(path) == item["sha256"],
-                    "invalid source file")
+        verify_sources(source, required)
         for rank in (0, 1):
             target = root / f"tables-r{rank}"
             if os.path.lexists(target):

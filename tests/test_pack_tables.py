@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -40,3 +41,36 @@ class PackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected table directory"):
             pack_tables.inventory(self.root, 1)
         self.call.assert_not_called()
+
+    def test_two_readers_check_each_source_against_its_own_hash(self):
+        required = []
+        for name in ("second", "first"):
+            path = self.root / name
+            path.touch(mode=0o600)
+            path.write_bytes(name.encode())
+            required.append(dict(name=name, bytes=len(name), sha256=pack_tables.sha_file(path)))
+
+        barrier = threading.Barrier(2, timeout=5)
+        digest = pack_tables.sha_file
+
+        def read(path):
+            barrier.wait()
+            return digest(path)
+
+        with patch.object(pack_tables, "sha_file", side_effect=read) as hash_file:
+            pack_tables.verify_sources(self.root, required)
+        self.assertCountEqual([c.args[0].name for c in hash_file.call_args_list], ["first", "second"])
+
+        for item in required:
+            with self.subTest(name=item["name"]), self.assertRaisesRegex(ValueError, "invalid source"):
+                pack_tables.verify_sources(self.root, [
+                    dict(row, sha256="0" * 64) if row is item else row for row in required
+                ])
+
+    def test_late_size_mismatch_stops_before_any_hash(self):
+        for name in ("a", "b"):
+            (self.root / name).touch(mode=0o600)
+        required = [dict(name="a", bytes=0), dict(name="b", bytes=1)]
+        with patch.object(pack_tables, "sha_file") as read, self.assertRaisesRegex(ValueError, "invalid source"):
+            pack_tables.verify_sources(self.root, required)
+        read.assert_not_called()
