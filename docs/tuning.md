@@ -412,37 +412,51 @@ This message confirms the probe. Use traffic counters to measure bytes.
 <details>
 <summary>Use the prebuilt ds41-fast server on two Sparks</summary>
 
-For a direct cable, use the ARM64 server and CUDA 13.5 library from
-[ds41-fast v0.20.3](https://github.com/knapcio/ds41-fast/releases/tag/v0.20.3).
-Copy the two downloads to both Sparks. Run this in each download
-directory to check the files and install them in a new folder.
+Use [v0.20.3](https://github.com/knapcio/ds41-fast/releases/tag/v0.20.3) to match
+the version in our [packaging test](results.md#packaging-ds41-fast).
+For long prompts, try [v0.21.0](https://github.com/knapcio/ds41-fast/releases/tag/v0.21.0)
+with the same native packs and Engram tables. We haven’t timed inference
+with either version.
+
+Download the Linux ARM64 server and the SM121a CUDA 13.5 library for a
+direct cable. Copy both files to each Spark. Set the same version below
+on both machines and run this from each download directory.
 
 ```sh
 (
   set -eu
-  sha256sum -c - <<'SUMS'
-98d236c2e739a2a7a93e9b3f4cf7ab6c278aa438b275d59a2a30ac91518b6ad7  ds41-serve-v0.20.3-linux-arm64
-7e3229bbb56fbac7f5dbe13fb57c165b7d5e0868babbb424bb2a23b6a82b085f  libds41_fast-v0.20.3-sm121a-cuda135.so
-SUMS
-  mkdir -m 700 ds41-v0.20.3
-  install -m 755 ds41-serve-v0.20.3-linux-arm64 ds41-v0.20.3/ds41-serve
-  install -m 644 libds41_fast-v0.20.3-sm121a-cuda135.so ds41-v0.20.3/libds41_fast.so
+  version=v0.20.3
+  case "$version" in
+    v0.20.3)
+      server=98d236c2e739a2a7a93e9b3f4cf7ab6c278aa438b275d59a2a30ac91518b6ad7
+      library=7e3229bbb56fbac7f5dbe13fb57c165b7d5e0868babbb424bb2a23b6a82b085f
+      ;;
+    v0.21.0)
+      server=de4d42ca297cc5a7014c296d72523a2b3f1c5f98494080156f278c724ab92e86
+      library=ba5621e0bba4f3f883f4fbb924db7cdde38beeb000acfdd12b2472fddfc53423
+      ;;
+    *) exit 1 ;;
+  esac
+  bin="ds41-serve-$version-linux-arm64"
+  lib="libds41_fast-$version-sm121a-cuda135.so"
+  printf '%s  %s\n' "$server" "$bin" "$library" "$lib" | sha256sum -c -
+  mkdir -m 700 "ds41-$version"
+  install -m 755 "$bin" "ds41-$version/ds41-serve"
+  install -m 644 "$lib" "ds41-$version/libds41_fast.so"
 )
 ```
 
-Use the [matching launcher scripts](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694/scripts).
-In `cluster.conf`, set `DS41_SERVE_BIN` and `DS41_LIB` to the absolute
-paths of the installed files. Keep both ranks on the same release.
-v0.20.3 uses startup protocol 28 and v0.20.2 uses 27.
+Use the launcher from the same release
+([v0.20.3](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694/scripts)
+or [v0.21.0](https://github.com/knapcio/ds41-fast/tree/8d356776ea2e5e7976ac6053281351bd7718d70f/scripts)).
+Stop both ranks before switching. In `cluster.conf`, point `DS41_SERVE_BIN`
+and `DS41_LIB` at the absolute paths in the new folder. Switch both back
+to roll back. The [startup protocols](https://github.com/knapcio/ds41-fast/blob/8d356776ea2e5e7976ac6053281351bd7718d70f/docs/running.md#upgrading-from-an-earlier-version)
+differ across v0.20.3 (28), v0.20.4 (29) and v0.21.0 (30).
 
-For a separate [v0.20.4 trial](https://github.com/knapcio/ds41-fast/releases/tag/v0.20.4),
-keep the packs and replace the server, library and scripts on both
-ranks together. [Protocol 29](https://github.com/knapcio/ds41-fast/blob/v0.20.4/docs/running.md#upgrading-to-v0204)
-cannot mix with v0.20.3. On kernel 7.0 with driver 580, compare the
-`[ds41_memory]` lines from both starts. The [page sorting change](https://github.com/knapcio/ds41-fast/blob/v0.20.4/CHANGELOG.md)
-can keep weights sorted when v0.20.3 falls back. The [new check](https://github.com/knapcio/ds41-fast/blob/2dc58b28b95ed6dd900ae706dc76ae9b6d1b7564/include/ds41_page_kinds.hpp#L119-L131)
-also allows sorting when at most 2% of the requested pages lack a match.
-Record cold startup separately from decode.
+On kernel 7.0 with driver 580, compare the `[ds41_memory]` lines at startup.
+The [v0.20.4 page sorting change](https://github.com/knapcio/ds41-fast/blob/2dc58b28b95ed6dd900ae706dc76ae9b6d1b7564/include/ds41_page_kinds.hpp#L119-L131)
+allows up to 2% unmatched pages. Record startup time separately from decode.
 
 Set `DS41_CUDA_LIB_DIR` to a directory with matching `libcublasLt.so.13`
 and `libcublas.so.13`. Mixing versions can crash image requests.
@@ -462,7 +476,9 @@ all rows in a scale table together. A TP2 expert has 7,424 rows. Rows with
 a range above three still go into the original wide pool, in order.
 TensorFold preparation is unchanged.
 
-Use a clean [ds41-fast v0.20.3 checkout](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694).
+Use a clean [v0.20.3 checkout](https://github.com/knapcio/ds41-fast/tree/41d62cd9e425e62bd2451160ff98dc830745b694)
+or [v0.21.0 checkout](https://github.com/knapcio/ds41-fast/tree/8d356776ea2e5e7976ac6053281351bd7718d70f).
+We checked that both releases have the same `pack/pack_model_1214.py`.
 Set `RECIPE` to the absolute path of this recipe. Run the following from
 the ds41-fast root with NumPy installed. No weights are needed for the check.
 
@@ -554,7 +570,7 @@ clean shutdown. The [prefill summary](https://github.com/knapcio/ds41-fast/blob/
 has no rank field. It can be [absent after an all-hot run](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/include/ds41_tp2_nvme_proxy.hpp#L2421-L2429).
 Report missing samples as inconclusive.
 
-Pass one complete log per rank from v0.20.3 or v0.20.4.
+Pass one complete log per rank from v0.20.3, v0.20.4 or v0.21.0.
 Use the compact pack with one server start per log. Keep raw logs private.
 
 ```sh

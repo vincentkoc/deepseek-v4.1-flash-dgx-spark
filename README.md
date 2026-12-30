@@ -127,6 +127,7 @@ with the same model and engine inputs.
   [Scale packing](docs/tuning.md#native-scale-packing) fell from 7.77 to
   0.25 ms per synthetic region on Linux ARM64. We still need to time
   [native expert reads](docs/tuning.md#native-expert-io) during inference.
+  [Try v0.21.0](docs/tuning.md#native-server) with the same native packs.
 - **Controller.** Local tests needed two SSH sessions for
   [20 pending polls](docs/setup.md#startup-checks) and two for
   [six lookups](docs/setup.md#benchmark-sessions), down from 63 and 27.
