@@ -71,6 +71,46 @@ container with no network or host mounts.
 
 </details>
 
+<details>
+<summary>Why can Protocol 6 show no agreement score?</summary>
+
+The results above use Protocol 5. [Protocol 6](https://github.com/enntity/sparkmodelbench/blob/9966b6c3dd8409f3fd4f8a89b0b073cfa4d42d52/leaderboard/protocol6.py#L65-L113)
+checks generation with limits of 64 and 256 tokens. A model can spend
+its entire budget on reasoning. Try both limits with the server’s
+defaults before running the full suite. Our [startup check](../scripts/client.py)
+turns thinking off for its own request.
+
+Run this beside `generation.json` to count [usable replies](https://github.com/enntity/sparkmodelbench/blob/9966b6c3dd8409f3fd4f8a89b0b073cfa4d42d52/leaderboard/protocol6.py#L145-L171)
+in each batch. Each reply needs nonblank text and no separate reasoning.
+
+```sh
+python3 -I -B - <<'PY'
+import json
+from pathlib import Path
+
+rows = json.loads(Path("generation.json").read_bytes())["generation"]["rows"]
+for row in rows:
+    if row["mode"] != "plain":
+        continue
+    replies = row["responses"]
+    usable = sum(
+        not r.get("error") and r.get("finish") in ("stop", "length")
+        and isinstance(r.get("text"), str) and bool(r["text"].strip())
+        and not r.get("reasoning")
+        for r in replies
+    )
+    print(f'concurrency {row["width"]}    {usable}/{len(replies)} usable')
+PY
+```
+
+Look for **8/8 in both repeats** at each client count. The
+[comparison](https://github.com/enntity/sparkmodelbench/blob/9966b6c3dd8409f3fd4f8a89b0b073cfa4d42d52/leaderboard/protocol6.py#L183-L233) also needs a stable reference
+and overlapping requests at four clients. A missing score means the
+comparison was unavailable. Keep the benchmark requests unchanged.
+If you change the server defaults, rerun the whole profile.
+
+</details>
+
 ### Replaying the ArcFlash code prompts
 
 We replayed ten published requests on the running Mia setup. The
