@@ -96,7 +96,8 @@ def load(name, hosts):
 
 
 def packet(host, action, args):
-    names = FILES + ["client.py"] if action in ("watch", "bench", "snapshot") and args[0] else FILES
+    leader = action == "warmup" or (action in ("watch", "bench", "snapshot") and args[0])
+    names = FILES + ["client.py"] if leader else FILES
     # Only the named sources go to a rank. Keep settings and keys local.
     files = {name: (HERE / name).read_text() for name in names}
     data = json.dumps([host, action, args, files]).encode()
@@ -386,9 +387,13 @@ def start(hosts, nic):
         print("Waiting for both ranks. First load can take several minutes.", flush=True)
         wait_ready(hosts, activation)
         # TensorFold can open the Engram tables lazily on the first forward pass.
-        require(client(hosts[0], "smoke")["correct"] is True, "smoke test failed")
-        warmup_seconds = time.monotonic() - follower_started
-        verify_ranks(hosts, activation, [call(host, "status", True) for host in hosts])
+        with channels(hosts[:1], "warmup", [()], seconds=145) as (leader,):
+            answer = read_report(leader)
+            require(isinstance(answer, dict) and answer.get("correct") is True, "smoke test failed")
+            warmup_seconds = time.monotonic() - follower_started
+            advance(leader)
+            proof = read_report(leader)
+        verify_ranks(hosts, activation, [proof, call(hosts[1], "status", True)])
         print(f"Warmup passed {warmup_seconds:.1f} s after follower start.")
         print("Ready. The leader serves http://127.0.0.1:8888/v1")
     except (Exception, KeyboardInterrupt):

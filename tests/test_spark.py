@@ -434,6 +434,7 @@ class TwoSparks(unittest.TestCase):
         self.events, self.units = [], [None, None]
         self.nodes = [node_info(0), node_info(1)]
         self.faults = {}
+        self.warmup_fault = None
         self.warming = 0
         self.watch = stack.enter_context(mock.patch("spark.pair_control.ssh_command", side_effect=self.watch_command))
         self.idle = True
@@ -466,10 +467,12 @@ class TwoSparks(unittest.TestCase):
             return [[dict(name=f"engram-l{layer}-r{rank}of2.bin", sha256="c" * 64)
                      for layer in (1, 14)] for rank in (0, 1)]
         if action == "status":
-            if args == (True,) and self.units[i]:
-                return dict(self.units[i], roce=self.roce[i], engram=self.engram[i], engram_uring=i == 0)
-            return self.units[i]
+            return self.proof(i) if args == (True,) else self.units[i]
         self.assertEqual(action, "install")
+
+    def proof(self, i):
+        if self.units[i]:
+            return dict(self.units[i], roce=self.roce[i], engram=self.engram[i], engram_uring=i == 0)
 
     def sudo(self, host, binary, *args):
         i = HOSTS.index(host)
@@ -485,21 +488,24 @@ class TwoSparks(unittest.TestCase):
 
     def client(self, host, action, *args):
         self.assertEqual(host, HOSTS[0])
-        if action == "health":
-            return dict(ready=True, idle=self.idle)
-        self.events.append((host, action))
-        self.assertEqual(action, "smoke")
-        self.engram = list(self.after_inference)
-        return dict(correct=True)
+        self.assertEqual(action, "health")
+        return dict(ready=True, idle=self.idle)
 
     def watch_command(self, host, *args):
-        self.assertIn(args[2], ("1815s", "135s", "7215s"))
+        self.assertIn(args[2], ("1815s", "135s", "7215s", "160s"))
         self.assertEqual(args, ("/usr/bin/timeout", "--kill-after=12s", args[2],
                                 "/usr/bin/python3", "-I", "-B", "-c", spark.BOOT, host))
         rank = HOSTS.index(host)
         fault = self.faults.get(host)
         unit = None if fault == "missing" else self.units[rank]
-        proof = self.call(host, "status", True)
+        if args[2] == "160s":
+            self.assertEqual(rank, 0)
+            fault = self.warmup_fault
+            self.events.append((host, "smoke"))
+            self.engram = list(self.after_inference)
+            proof = self.proof(rank)
+        else:
+            proof = self.call(host, "status", True)
         if fault == "replaced":
             proof["InvocationID"] = "c" * 32
 
@@ -507,8 +513,10 @@ class TwoSparks(unittest.TestCase):
         # local workers. Stand in for systemd and the leader's loopback API.
         fixture = f"""    import node
     assert host == {host!r}
-    assert {args[2]!r} == {{"prepare": "7215s", "snapshot": "135s"}}.get(action, "1815s")
-    if action != "prepare":
+    assert {args[2]!r} == {{"prepare": "7215s", "snapshot": "135s", "warmup": "160s"}}.get(action, "1815s")
+    if action == "warmup":
+        assert not args and {rank} == 0
+    elif action != "prepare":
         assert args[0] is {rank == 0!r}
     node.socket.gethostname = lambda: host
     node.os.getuid = node.os.getgid = lambda: 1000
@@ -530,6 +538,12 @@ class TwoSparks(unittest.TestCase):
             return host.encode(), dict(files=8, sha256=("c" if {fault!r} == "assets" else "b") * 64)
         node.rank_unit.prepare_local = local
         node.rank_unit.publish = lambda *args: None
+    elif action == "warmup":
+        import client
+        def ask(prompt, expected):
+            assert "17 + 25" in prompt and expected == "42"
+            return dict(correct="false" if {fault!r} == "bad-answer" else True)
+        client.ask = ask
     elif args[0]:
         import client
         checks = iter([False] * {self.warming} + [True])
@@ -620,7 +634,7 @@ class TwoSparks(unittest.TestCase):
                 check.unlink(missing_ok=True)
                 self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
 
-    def test_two_startup_channels_regardless_of_load_time(self):
+    def test_two_watch_channels_and_one_warmup_channel_regardless_of_load_time(self):
         spark.prepare(HOSTS, "", False)
         self.watch.reset_mock()
         self.warming = 20
@@ -638,7 +652,7 @@ class TwoSparks(unittest.TestCase):
         self.assertEqual(samples, [(HOSTS[1], "status"), (HOSTS[0], "smoke")])
         self.assertIn("Warmup passed 204.2 s after follower start.", log.getvalue())
         self.assertEqual(clock.sleep.call_args_list, [mock.call(10)] * 20)
-        self.assertEqual([c.args[0] for c in self.watch.call_args_list], list(HOSTS))
+        self.assertEqual([c.args[0] for c in self.watch.call_args_list], [*HOSTS, HOSTS[0]])
         self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
         self.assertEqual(sorted(p.name for p in spark.STATE.iterdir()), ["active.json", "pair.json"])
 
@@ -677,8 +691,10 @@ class TwoSparks(unittest.TestCase):
         spark.prepare(HOSTS, "", False)
         self.events.clear()
         spark.start(HOSTS, "")
-        self.assertEqual(self.events[-5:], [(HOSTS[0], "status"), (HOSTS[1], "status"), (HOSTS[0], "smoke"),
-                                           (HOSTS[0], "status"), (HOSTS[1], "status")])
+        # The leader now reads its own proof on the warmup channel. Only
+        # the follower requires a new status connection after the prompt.
+        self.assertEqual(self.events[-4:], [(HOSTS[0], "status"), (HOSTS[1], "status"),
+                                           (HOSTS[0], "smoke"), (HOSTS[1], "status")])
         self.assertEqual(self.events.count((HOSTS[0], "smoke")), 1)
 
     def test_opt_in_benchmark_requires_both_workspaces(self):
@@ -811,12 +827,35 @@ class TwoSparks(unittest.TestCase):
     def test_warmup_requires_an_explicit_pass_before_reporting_time(self):
         spark.prepare(HOSTS, "", False)
         with contextlib.redirect_stdout(io.StringIO()) as log, contextlib.redirect_stderr(io.StringIO()):
-            with mock.patch("spark.client", return_value={"correct": "false"}):
-                with self.assertRaisesRegex(ValueError, "smoke test failed"):
-                    spark.start(HOSTS, "")
+            self.warmup_fault = "bad-answer"
+            with self.assertRaisesRegex(ValueError, "smoke test failed"):
+                spark.start(HOSTS, "")
         self.assertNotIn("Warmup passed", log.getvalue())
         self.assertNotIn("Ready.", log.getvalue())
         spark.stop(HOSTS)
+
+    def test_no_journal_before_controller_acknowledges_answer(self):
+        for data in (b"", b"!", b"x"):
+            with (mock.patch("node.sys.stdin", buffer=io.BytesIO(data)),
+                  mock.patch("node.select.select", return_value=([1], [], [])),
+                  mock.patch("client.smoke", return_value={"correct": True}) as request,
+                  mock.patch("node.status") as status, self.assertRaisesRegex(ValueError, "responding")):
+                node.warmup()
+            request.assert_called_once_with()
+            status.assert_not_called()
+
+    def test_failed_warmup_channel_never_publishes_time(self):
+        spark.prepare(HOSTS, "", False)
+        for fault, reason in (("partial", "incomplete"), ("replaced", "replaced"),
+                              ("exit", "channel failed"), ("extra", "channel failed")):
+            with self.subTest(fault=fault), contextlib.redirect_stdout(io.StringIO()) as log:
+                self.warmup_fault = fault
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, reason):
+                    spark.start(HOSTS, "")
+                self.assertNotIn("Warmup passed", log.getvalue())
+                self.assertNotIn("Ready.", log.getvalue())
+                self.assertFalse(any(p.is_dir() for p in spark.STATE.iterdir()))
+                spark.stop(HOSTS)
 
     def test_engram_required_on_both_ranks_after_warmup(self):
         spark.prepare(HOSTS, "", False)

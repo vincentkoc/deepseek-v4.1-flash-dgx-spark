@@ -200,6 +200,13 @@ with `42`. This includes the leader launch, readiness checks, SSH and the
 warmup request. It excludes preflight and the final checks. The time
 appears only after both ranks confirm local Engram reads.
 
+The leader now returns its journal check over the same SSH session as the
+warmup answer. It waits for the controller to acknowledge the answer first.
+The follower still gets a separate check. In local tests, this step took
+two sessions, down from [three](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/184e768ec11f43dc4f5541febcc0d0c948b9423b/scripts/spark.py#L387-L392),
+both with immediate readiness and after 20 pending polls. The leader has
+145 seconds to answer and finish its check.
+
 In a [local test](../tests/test_spark.py), the API reported 20 pending
 checks and then readiness. The [previous loop](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/0fa0d712100b76e90bca7d0ac95952f28937be15/scripts/spark.py#L260-L274)
 requested 21 health checks and 42 rank checks over 63 separate SSH sessions.

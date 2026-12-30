@@ -136,6 +136,17 @@ def watch(leader):
     raise TimeoutError("startup timed out")
 
 
+def warmup():
+    from client import smoke
+
+    print(json.dumps(smoke()), flush=True)
+    # The controller stops the startup timer before we read the journal.
+    channel = sys.stdin.buffer
+    require(select.select([channel], [], [], 90)[0] and channel.read(1) == b"?",
+            "warmup controller stopped responding")
+    print(json.dumps(status(True)))
+
+
 def benchmark(leader, offset, count):
     require(type(leader) is bool and type(offset) is type(count) is int
             and (offset, count) in ((0, 1), (0, 3), (3, 3), (0, 6)), "invalid benchmark block")
@@ -334,6 +345,9 @@ def dispatch(host, action, args):
         return
     if action == "watch":
         watch(*args)
+        return
+    if action == "warmup":
+        warmup(*args)
         return
     if action == "bench":
         benchmark(*args)
