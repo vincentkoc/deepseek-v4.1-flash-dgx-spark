@@ -71,43 +71,49 @@ container with no network or host mounts.
 
 </details>
 
+<a id="protocol-6"></a>
 <details>
-<summary>Why can Protocol 6 show no agreement score?</summary>
+<summary>Check Protocol 6 for visible answers</summary>
 
-The results above use Protocol 5. [Protocol 6](https://github.com/enntity/sparkmodelbench/blob/9966b6c3dd8409f3fd4f8a89b0b073cfa4d42d52/leaderboard/protocol6.py#L65-L113)
-checks generation with limits of 64 and 256 tokens. A model can spend
-its entire budget on reasoning. Try both limits with the server’s
-defaults before running the full suite. Our [startup check](../scripts/client.py)
-turns thinking off for its own request.
+Our numbers above use Protocol 5. For a new Protocol 6 run, check the
+[runner’s two reports](https://github.com/enntity/sparkmodelbench/blob/e9c470d5469f289e9f6495ddb5a2d077fcf0bcfc/leaderboard/protocol6.py#L217-L251)
+before stopping the server. Look for **8/8 usable pairs** at one and
+four clients. All four requests must overlap in each concurrent batch.
+Each prompt needs a visible answer in both repeats. A reply with separate
+reasoning or a leading `<think>` fails this check.
 
-Run this beside `generation.json` to count [usable replies](https://github.com/enntity/sparkmodelbench/blob/9966b6c3dd8409f3fd4f8a89b0b073cfa4d42d52/leaderboard/protocol6.py#L145-L171)
-in each batch. Each reply needs nonblank text and no separate reasoning.
+The [visible-v2 probe](https://github.com/enntity/sparkmodelbench/blob/e9c470d5469f289e9f6495ddb5a2d077fcf0bcfc/leaderboard/protocol6.py#L77-L100)
+requests `chat_template_kwargs.enable_thinking=false` without setting `reasoning_effort`.
+This applies to the short generation check (64 or 256 tokens). Keep the
+ranked workloads unchanged. If an older run used the default thinking
+mode, preserve `generation.json`. A [generation-only supplement](https://github.com/enntity/sparkmodelbench/blob/e9c470d5469f289e9f6495ddb5a2d077fcf0bcfc/docs/protocol6.md#add-decode-fidelity-to-an-existing-run)
+writes `generation_supplement.json` for that same build and serving setup.
+A new build or preset needs a fresh run.
+
+We checked the [eight published runs](https://github.com/enntity/sparkmodelbench/blob/e9c470d5469f289e9f6495ddb5a2d077fcf0bcfc/docs/protocol6-maintainer-captures.md)
+from December 30 on other models. The original probe produced **0 of 128**
+usable pairs. The new probe produced **90 of 128**. Five setups had 8/8 at
+both loads, one had 5/8 and two had 0/8. The five still needed independent
+reference runs to measure agreement.
+
+From the [Spark Model Bench checkout](https://github.com/enntity/sparkmodelbench/tree/e9c470d5469f289e9f6495ddb5a2d077fcf0bcfc),
+print each run’s probe, serial pairs, four-client pairs, overlap and review status.
 
 ```sh
 python3 -I -B - <<'PY'
 import json
 from pathlib import Path
 
-rows = json.loads(Path("generation.json").read_bytes())["generation"]["rows"]
-for row in rows:
-    if row["mode"] != "plain":
-        continue
-    replies = row["responses"]
-    usable = sum(
-        not r.get("error") and r.get("finish") in ("stop", "length")
-        and isinstance(r.get("text"), str) and bool(r["text"].strip())
-        and not r.get("reasoning")
-        for r in replies
-    )
-    print(f'concurrency {row["width"]}    {usable}/{len(replies)} usable')
+board = json.loads(Path("site/data/leaderboard.json").read_bytes())
+for name, entry in board["sparkindex_24"].items():
+    evidence = entry.get("generation") or {}
+    checks = evidence.get("readiness")
+    if checks:
+        one, four = checks["1"], checks["4"]
+        print(name, evidence["probe"], f'{one["paired"]}/{one["expected"]}',
+              f'{four["paired"]}/{four["expected"]}', four["overlap"], evidence["status"])
 PY
 ```
-
-Look for **8/8 in both repeats** at each client count. The
-[comparison](https://github.com/enntity/sparkmodelbench/blob/9966b6c3dd8409f3fd4f8a89b0b073cfa4d42d52/leaderboard/protocol6.py#L183-L233) also needs a stable reference
-and overlapping requests at four clients. A missing score means the
-comparison was unavailable. Keep the benchmark requests unchanged.
-If you change the server defaults, rerun the whole profile.
 
 </details>
 

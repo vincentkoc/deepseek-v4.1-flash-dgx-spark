@@ -90,6 +90,8 @@ with the same model and engine inputs.
 - **Code with reasoning.** On [five Go prompts from Protocol 5](docs/results.md#spark-model-bench),
   4K prefill and low effort reached a median 78.06 tokens/s including reasoning.
   Median wait was 0.39 s for the first token and 46.85 s for visible code.
+  For [Protocol 6](docs/results.md#protocol-6), check visible replies and
+  four-client overlap before comparing answers.
 - **Edits.** Drafting cut the median from 5.520 to 1.620 s.
   [All six Python renames](docs/results.md#exact-edits) passed both ways.
 - **Long input.** The model found the right code in a single uncached
