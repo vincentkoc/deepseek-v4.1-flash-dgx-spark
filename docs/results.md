@@ -500,9 +500,9 @@ after model load, first with storage off, then with an 8 GiB
 [eviction budget](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/sessions/disk.zig) per rank
 and no RAM snapshots. Both used 4K prefill and full routing.
 
-This test checks repeatability. It cannot tell us which reply was better
-or why the tokens changed. The active context stayed in memory. Both
-runs read Engram from local NVMe.
+Both runs kept the active context in memory and read Engram from local NVMe.
+The checksums can’t tell us why a reply changed or which answer was better.
+To narrow it down, [compare fresh, RAM and disk replies by turn](tuning.md#repeated-turns).
 
 ## Headless restart
 

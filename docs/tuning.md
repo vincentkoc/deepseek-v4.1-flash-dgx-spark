@@ -314,19 +314,26 @@ Each reference needs at least 14 answer tokens.
    agree with each other but differ from fresh, check the shared
    restore path. If only NVMe differs, check disk save and restore.
 
-Run this sequence for each follow-up length below. Compare replies
-**within each length**. Our disk measurement used only 48.
+Compare replies **within each message length**. We timed only 48-token
+messages. The table shows how many of the 127 replay rows would come
+from the previous snapshot for each chat (4,720, 4,704 and 4,721 initial
+tokens, respectively).
 
-| `TF_DSV41_SESSION_SLOTS_MSG` | Rows from the previous prompt snapshot in decoder replay |
-| ---: | ---: |
-| 48 | 50–65 of 127 |
-| 128 | 0 of 127 |
+| `TF_DSV41_SESSION_SLOTS_MSG` | Turn 2 | Turn 3 |
+| ---: | ---: | ---: |
+| 48 | 50, 50, 65 | 52, 52, 51 |
+| 112 | 0, 0, 1 | 0, 0, 0 |
+| 113 or 128 | 0, 0, 0 | 0, 0, 0 |
 
 These counts assume a hit at the [last 16-token boundary before the prompt ends](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/kv/sched.zig#L7-L21).
-The next prompt adds a 14-token reply and the new message. The decoder
+The next prompt adds the 14-token reply and a new message. The decoder
 [replays the last 127 prefilled rows](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/families/deepseek_v41/ced.zig#L34-L39)
-before the final token. With a 128-token message, all those rows
-are new. Older KV pages can still affect the answer.
+before the final token.
+
+To test a single row, use **112**. For the 4,721-token prompt, the snapshot ends at
+row 4,719 (counting from zero). Turn 2 has 4,847 tokens, so replay starts
+at that same row. With **113** new tokens, replay starts one row later.
+Even with zero overlap, older KV pages can affect the answer.
 
 </details>
 

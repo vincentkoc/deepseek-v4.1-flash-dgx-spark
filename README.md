@@ -104,8 +104,9 @@ with the same model and engine inputs.
   of expert weights. We [checked all 131,017 tensors](docs/checkpoints.md#make-a-reap-copy-from-mia).
 - **NVMe.** For 32 rows per layer, median [Engram reads](docs/results.md#engram-reads-from-nvme)
   with `io_uring` took 0.20 ms on the leader and 0.14 ms on the follower.
-  We left [saved sessions off](docs/results.md#session-replay-from-nvme).
-  A test with six disk restores changed at least one follow-up.
+  In one [session replay test](docs/results.md#session-replay-from-nvme), six disk restores
+  cut the time for nine replies from 23.234 to 13.974 s. At least one
+  follow-up changed, so saved sessions stay off.
 - **Warmup.** We saw the first correct answer [172.50 s after follower start](docs/results.md#4k-warmup-after-a-reboot).
   We excluded this 4K run from restart results because an access check failed.
 - **Preparation.** [4K kernel planning](docs/results.md#cpu-planning-time)
