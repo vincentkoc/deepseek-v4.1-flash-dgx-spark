@@ -137,6 +137,8 @@ with the same model and engine inputs.
   0.25 ms per synthetic region on Linux ARM64. We still need to time
   [native expert reads](docs/tuning.md#native-expert-io) during inference.
   [Try v0.21.0](docs/tuning.md#native-server) with the same native packs.
+  [Check both RoCE indices](docs/tuning.md#one-cable-can-carry-two-rails) first.
+  This release uses the first index for both devices.
 - **Controller.** [Copying the runtime](docs/setup.md#copying-runtime-archives)
   used two SSH sessions instead of six in local tests. With a full cache,
   the follower verified the archives in one session with no retransmission.

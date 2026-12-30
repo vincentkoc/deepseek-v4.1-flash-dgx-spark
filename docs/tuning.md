@@ -792,21 +792,28 @@ takes precedence over the automatic rail count. The verbs transport reads a [GID
 and uses the [smaller active MTU](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/fabric/tp/roce_verbs.zig#L367-L374)
 of each matched pair.
 
-For **ds41-fast v0.20.3** over a direct cable, check both Sparks before
-you change the network.
+For **ds41-fast with two ranks and one cable**, run `rdma link` and
+`show_gids` on each Spark. Match each device to the RoCE v2 row for
+its cable address. Check the GID indices before starting either rank.
 
-1. Run `rdma link` and `show_gids` on each host. Find the RoCE v2 row
-   for each cable address. On each host, the two rows must share a GID index.
-   The [parser](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/04_net_helpers.cuh#L45-L75)
-   uses the first index for [both devices](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/rdma_direct4.cpp#L1061-L1092).
-   For example, `hca0:3,hca1:7` selects index 3 on both. If the indices
-   differ, stop and check the address mapping before starting the engine.
-2. Look for two distinct device names in each rank’s mesh log. A single
-   `--verbs` entry repeats one device. Verify traffic on both interfaces
-   during the same transfer.
-3. The direct transport sets the [RDMA path MTU](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/rdma_direct4.cpp#L385-L495)
-   to 1,024 bytes. Raising the interface MTU alone leaves that setting
-   unchanged.
+| Build | What `DS41_VERBS=hca0:3,hca1:7` selects |
+| --- | --- |
+| [v0.20.3](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/engine/04_net_helpers.cuh#L45-L75) and [v0.21.0](https://github.com/knapcio/ds41-fast/blob/8d356776ea2e5e7976ac6053281351bd7718d70f/src/engine/04_net_helpers.cuh#L45-L75) | Index 3 on [both rails](https://github.com/knapcio/ds41-fast/blob/8d356776ea2e5e7976ac6053281351bd7718d70f/src/rdma_direct4.cpp#L1065-L1066). Use these builds only if the two rows share an index. |
+| [Source at `c7c8608`](https://github.com/knapcio/ds41-fast/blob/c7c86085204c53e0ac4afb53ccc80f115e7b34a4/src/engine/06_cluster_mesh.cuh#L604-L609) | Index 3 on the first device and 7 on the second. The [transport](https://github.com/knapcio/ds41-fast/blob/c7c86085204c53e0ac4afb53ccc80f115e7b34a4/src/rdma_direct4.cpp#L1191-L1212) keeps them separate. |
+
+Replace the example names and numbers with your own. Even on that newer
+build the [launcher](https://github.com/knapcio/ds41-fast/blob/c7c86085204c53e0ac4afb53ccc80f115e7b34a4/scripts/cluster_start.sh#L383-L391)
+requires numeric indices and [passes the same list to both Sparks](https://github.com/knapcio/ds41-fast/blob/c7c86085204c53e0ac4afb53ccc80f115e7b34a4/scripts/cluster_start.sh#L1153-L1157).
+If the mapping differs across hosts, stop before launch. The engine
+[understands `:auto`](https://github.com/knapcio/ds41-fast/blob/c7c86085204c53e0ac4afb53ccc80f115e7b34a4/tests/test_roce_gid_host.cpp#L116-L128),
+but `cluster_start.sh` rejects it. Changing the launcher alone leaves
+the older engine’s GID selection unchanged.
+
+Check for two distinct devices in each rank’s mesh log and verify traffic
+on both during the same transfer. The direct transport in
+[v0.20.3](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/src/rdma_direct4.cpp#L385-L495) and
+[v0.21.0](https://github.com/knapcio/ds41-fast/blob/8d356776ea2e5e7976ac6053281351bd7718d70f/src/rdma_direct4.cpp#L400-L497) sets the RDMA path MTU
+to 1,024 bytes. Raising the interface MTU alone leaves it unchanged.
 
 [The switchless ring](https://github.com/knapcio/ds41-fast/blob/41d62cd9e425e62bd2451160ff98dc830745b694/docs/switchless-ring.md) relays traffic
 between opposite ranks on four machines. Keep two ranks directly connected.
