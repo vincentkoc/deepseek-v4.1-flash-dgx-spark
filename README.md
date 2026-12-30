@@ -98,8 +98,12 @@ with the same model and engine inputs.
   [122,923-token prompt](docs/results.md#long-input). First text took 49.20 s.
 
 <details>
-<summary>Routing, NVMe, startup and build results</summary>
+<summary>Drafting, routing, NVMe, startup and build results</summary>
 
+- **[Speculative decoding](docs/results.md#speculative-decoding).** Drafting raised
+  median end-to-end prose throughput by **28.5%** with one client and **16.9%**
+  with two. On the same 18 prompts, switching drafting on changed all
+  18 solo replies and two of the paired replies.
 - **Routing.** We kept full top-six routing. [Top-p 0.85](docs/results.md#expert-routing)
   raised one stream’s text rate by 10% but changed all 18 prose replies.
   [REAP 256](docs/checkpoints.md#where-pruning-saves-space) saves 61.38 GiB

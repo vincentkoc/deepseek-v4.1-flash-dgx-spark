@@ -63,12 +63,12 @@ def checks(seed):
     ]
 
 
-def request(prompt, seed, limit, native):
+def request(prompt, seed, limit, *, draft):
     body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
             "temperature": 0, "seed": seed, "max_tokens": limit, "stream": True,
             "stream_options": {"include_usage": True}, "chat_template_kwargs": {"enable_thinking": False}}
-    if not native:
-        body["draft"] = True
+    if draft is not None:
+        body["draft"] = draft
     return body
 
 
@@ -77,12 +77,39 @@ def lookup(seed, size, rows, tokens):
     return f"lookup{size}", seed, [text], 64, answer, tokens
 
 
+def prose(seed):
+    return [PROSE + f"ed1721ab-{seed}"], [PROSE + f"ed1721ab-m2-{seed}-{i}" for i in range(2)]
+
+
+def draft_pairs():
+    """Compare draft modes, then replay every scored input at the other concurrency."""
+    def pair(phase, prompts, *, draft_first):
+        for enabled in (draft_first, not draft_first):
+            bodies = [request(text, 1234, 256, draft=enabled) for text in prompts]
+            yield {"phase": phase, "requests": bodies}
+
+    cross = []
+    for rep in range(7):
+        one, two = prose(rep)
+        phase = "measure" if rep else "warmup"
+        # Reversing both orders balances which draft mode goes first at each client count.
+        first, second = (one, two) if rep % 2 else (two, one)
+        yield from pair(phase, first, draft_first=False)
+        yield from pair(phase, second, draft_first=True)
+        if rep:
+            if rep % 2:
+                cross.append(one + prose(rep + 1)[0])
+            cross.extend([text] for text in two)
+
+    for i, prompts in enumerate(cross):
+        yield from pair("cross", prompts, draft_first=i % 2 == 0)
+
+
 def writing(seed):
     text, answer = edit(seed)
     change = ("edit", seed, [text], 768, answer, None)
-    one = ("prose", seed, [PROSE + f"ed1721ab-{seed}"], 256, None, None)
-    two = ("dual", seed, [PROSE + f"ed1721ab-m2-{seed}-{i}" for i in range(2)], 256, None, None)
-    return change, one, two
+    one, two = prose(seed)
+    return change, ("prose", seed, one, 256, None, None), ("dual", seed, two, 256, None, None)
 
 
 def schedule():
@@ -111,15 +138,20 @@ def schedule():
 
 
 def groups(native=False):
+    draft = None if native else True
     for block, phase, (case, seed, prompts, limit, answer, tokens) in schedule():
         sample_seed = 1234 if case in ("prose", "dual") else seed
         yield {"block": block, "phase": phase, "case": case, "seed": seed,
-               "requests": [request(text, sample_seed, limit, native) for text in prompts],
+               "requests": [request(text, sample_seed, limit, draft=draft) for text in prompts],
                "expected": answer, "prompt_tokens": tokens}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native", action="store_true", help="omit the TensorFold draft flag for ds41-fast")
-    for item in groups(parser.parse_args().native):
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--draft-pairs", action="store_true", help="compare TensorFold drafts on fixed prose inputs")
+    mode.add_argument("--native", action="store_true", help="omit the TensorFold draft flag for ds41-fast")
+    args = parser.parse_args()
+    items = draft_pairs() if args.draft_pairs else groups(args.native)
+    for item in items:
         print(json.dumps(item, separators=(",", ":")))
