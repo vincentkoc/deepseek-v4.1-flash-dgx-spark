@@ -120,23 +120,42 @@ def client(host, command, *args):
     return json.loads(subprocess.check_output(cmd, stdin=subprocess.DEVNULL, timeout=145))
 
 
-def relay(hosts, kind, receipt):
+def relay(hosts, releases):
+    """Ask once for missing archives. Only the controller selects the source files."""
     leader, follower = hosts
-    with subprocess.Popen(remote(leader), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as src, \
-            subprocess.Popen(remote(follower), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as dst:
+    kinds = ("engine", "collectives", "assets")
+    require(isinstance(releases, dict) and set(releases) == set(kinds)
+            and all(type(r["bytes"]) is int and 0 < r["bytes"] < 2 << 30 for r in releases.values()),
+            "invalid runtime archives")
+    with pair_control.time_limit(7200), pair_control.rank_process(follower, BOOT, 7215, stderr=None) as dst:
         try:
-            src.stdin.write(packet(leader, "send", [kind, receipt]))
-            src.stdin.close()
-            dst.stdin.write(packet(follower, "receive", [kind, receipt]))
-            while chunk := src.stdout.read(1 << 20):
-                dst.stdin.write(chunk)
-            dst.stdin.close()
-            require(src.wait() == 0 and dst.wait() == 0 and json.load(dst.stdout) is None,
-                    "release transfer failed")
+            dst.stdin.write(packet(follower, "receive", [releases]))
+            dst.stdin.flush()
+            missing = read_report(dst)
+            require(type(missing) is list and missing == [k for k in kinds if k in missing],
+                    "invalid release request")
+            if missing:
+                needed = {k: releases[k] for k in missing}
+                with pair_control.rank_process(leader, BOOT, 7215, stderr=None) as src:
+                    src.stdin.write(packet(leader, "send", [needed]))
+                    src.stdin.close()
+                    left = sum(item["bytes"] for item in needed.values())
+                    while left:
+                        chunk = src.stdout.read(min(left, 1 << 20))
+                        require(chunk, "short release")
+                        dst.stdin.write(chunk)
+                        left -= len(chunk)
+                    require(not src.stdout.read(1) and src.wait() == 0, "release sender failed")
+            # EOF alone could mean that the sender exited with an error.
+            dst.stdin.write(b"!")
         finally:
-            for proc in (src, dst):
-                if proc.poll() is None:
-                    proc.terminate()
+            # A failed sender still owes the receiver EOF to discard its staged files.
+            with contextlib.suppress(BrokenPipeError):
+                dst.stdin.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                dst.wait(2)
+        require(read_report(dst) is True and not dst.stdout.read(1) and dst.wait() == 0,
+                "release receiver failed")
 
 
 def inspect_pair(hosts, nic, digests=(None, None)):
@@ -166,8 +185,7 @@ def prepare(hosts, nic, check, prefill_4k=False):
     require((build["flags"].get("TF_DSV41_PF_4K") == "1") == prefill_4k, "unexpected prefill profile")
     releases = build["releases"]
     print("2/4  Install and check both copies of the runtime.", flush=True)
-    for kind in ("engine", "collectives", "assets"):
-        relay(hosts, kind, releases[kind])
+    relay(hosts, releases)
     for host in hosts:
         call(host, "install", releases)
 
