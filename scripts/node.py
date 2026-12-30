@@ -94,19 +94,22 @@ def status(prove=False):
     return unit
 
 
-def snapshot(leader):
-    print(json.dumps(status(True)), flush=True)
-    if leader:
-        # The controller checks both service identities before asking the
-        # leader for health. EOF means the pair was incomplete.
+def snapshot(leader, *, stopping=False):
+    # A stop needs a second leader check after both owners are known.
+    # It must also work during recovery when journal evidence is missing.
+    for _ in range(2 if stopping else 1):
+        print(json.dumps(status(prove=not stopping)), flush=True)
+        if not leader:
+            return
         channel = sys.stdin.buffer
         require(select.select([channel], [], [], 90)[0], "status controller stopped responding")
         request = channel.read(1)
-        if request:
-            require(request == b"?", "invalid status request")
-            from client import health
+        if not request:
+            return
+        require(request == b"?", "invalid status request")
+    from client import health
 
-            print(json.dumps(health()), flush=True)
+    print(json.dumps(health()), flush=True)
 
 
 def watch(leader):
@@ -345,8 +348,8 @@ def prepare(plan, expected):
 def dispatch(host, action, args):
     require(socket.gethostname() == host and os.getuid() == os.getgid() == 1000
             and Path(pwd.getpwuid(1000).pw_dir) == Path.home(), "wrong Spark or user")
-    if action == "snapshot":
-        snapshot(*args)
+    if action in ("snapshot", "before_stop"):
+        snapshot(*args, stopping=action == "before_stop")
         return
     if action == "watch":
         watch(*args)
