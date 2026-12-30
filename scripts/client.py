@@ -65,6 +65,10 @@ def ask(prompt, expected):
             "output_tokens": usage["completion_tokens"], "total_ms": elapsed}
 
 
+def smoke():
+    return ask("What is 17 + 25? Reply with only the integer.", "42")
+
+
 def read_seal(stream, expected, tokens, start):
     """Time actual text. A keepalive or a role announcement can arrive much earlier."""
     text, first, stop = "", None, None
@@ -173,6 +177,5 @@ if __name__ == "__main__":
     index = int(sys.argv[3]) if len(sys.argv) == 4 else None
     if index is not None and (sys.argv[2] != "bench" or not 0 <= index < len(LOOKUPS)):
         raise SystemExit("invalid sample")
-    actions = {"health": health, "bench": lambda: bench(index),
-               "smoke": lambda: ask("What is 17 + 25? Reply with only the integer.", "42")}
+    actions = {"health": health, "bench": lambda: bench(index), "smoke": smoke}
     print(json.dumps(actions[sys.argv[2]]()))

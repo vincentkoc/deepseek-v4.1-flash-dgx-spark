@@ -136,9 +136,10 @@ with the same model and engine inputs.
 - **Controller.** [Copying the runtime](docs/setup.md#copying-runtime-archives)
   used two SSH sessions instead of six in local tests. With a full cache,
   the follower verified the archives in one session with no retransmission.
-  The controller used two sessions for
-  [20 pending polls](docs/setup.md#startup-checks) and two for
-  [six lookups](docs/setup.md#benchmark-sessions), down from 63 and 27.
+  [Readiness checks](docs/setup.md#startup-checks) took two sessions for
+  20 pending polls, down from 63. The warmup prompt and both final checks
+  took two more, down from three. [Six lookups](docs/setup.md#benchmark-sessions)
+  used two sessions, down from 27.
   Compression cut preflight input by 66.6%. The 32K check used one
   tokenizer call instead of two.
 
