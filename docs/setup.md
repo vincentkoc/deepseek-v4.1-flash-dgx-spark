@@ -122,6 +122,34 @@ overlapped in 24 of 24 parallel runs on Python 3.14 and 10 of 12 on 3.12.
 Startup accounts for much of this small test. Full-size Spark timing
 will depend on each drive’s read speed.
 
+### Checking the Engram inputs
+
+Before packing or reusing the tables, the leader [checks the sizes](../scripts/pack_tables.py)
+of all five source files. Two threads compute the SHA-256 hashes so the
+leader can read both 101.5 GB shards at once. A wrong size or digest stops
+preparation before the packer runs.
+
+We timed this check on an ARM64 Mac and in a Linux ARM64 VM on the same
+machine. We used the five locked file names with synthetic contents,
+two 128 MiB shards and the original sizes for the three smaller files.
+The timer started at entry to `pack_tables` and stopped just before the
+first existing table directory was checked. Times are medians and ranges.
+
+| System | One reader | Two readers | Less time |
+| --- | ---: | ---: | ---: |
+| Linux, Python 3.11.2, two CPUs, tmpfs | 97.36 ms (95.33–105.38) | 52.06 ms (50.28–55.93) | 46.5% |
+| macOS, Python 3.14.8, warm file cache | 92.94 ms (92.08–105.36) | 50.60 ms (50.11–56.53) | 45.6% |
+
+After one warmup per version, we alternated ABBA and BAAB for 12 blocks
+per system, with A using one reader. All 96 timed checks hashed the same
+275,910,145 bytes and matched all five digests. The two shard reads
+overlapped in all 48 parallel checks. One Linux harness setup error was
+fixed before warmup. There were no timed errors or retries.
+
+These files fit in memory. The check used nearly two CPU cores with
+both readers active. The full 203 GB check on a Spark also depends on
+NVMe bandwidth. Packing and inference were outside the timer.
+
 ### Checking the Engram tables
 
 Each Spark verifies its local files. The [checker](../scripts/check_rank.py)
