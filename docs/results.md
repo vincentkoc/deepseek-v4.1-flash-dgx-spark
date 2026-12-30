@@ -6,7 +6,7 @@ a 262,144-token pool and local Engram tables. Unless a section says
 otherwise, tests used 2K prefill, full routing and no saved sessions.
 Thinking was off unless a test specifies a reasoning effort.
 
-[Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Engram reads](#engram-reads-from-nvme) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart) · [CPU planning](#cpu-planning-time)
+[Speculative decoding](#speculative-decoding) · [Spark Model Bench](#spark-model-bench) · [4K prefill](#4k-prefill) · [Paired lookups](#two-questions-about-one-document) · [Expert routing](#expert-routing) · [Exact answers](#exact-answers) · [Engram reads](#engram-reads-from-nvme) · [Session replay](#session-replay-from-nvme) · [Restarts](#headless-restart) · [CPU planning](#cpu-planning-time)
 
 ## New prose
 
@@ -20,10 +20,69 @@ per setting. No errors in 18 measured requests.
 | 2 | 85.52 (82.79–91.51) | 80.48 (77.54–85.14) | 443 ms (223–480) |
 
 Text rate counts tokens after the first per stream, across the first to
-last text interval. End-to-end includes prefill and HTTP. Enabling drafts
-in a separate matched test improved median end-to-end throughput by 28.5%
-at one client and 16.9% at two. Some outputs changed. These numbers
-measure speed only.
+last text interval. End-to-end includes prefill and HTTP.
+
+## Speculative decoding
+
+**Keep drafting on for throughput.** On variations of [Mia’s prose prompt](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/1035d447827b390a0c5e188dbb744d1b74265940/tools/bench.py#L192-L193)
+the median end-to-end rate rose **28.5%** with one client and **16.9%**
+with two. First text took slightly longer. We changed only the request’s
+`draft` flag within each pair. The [server configuration](../scripts/engine_config.py)
+enabled both DSpark and copy drafting.
+
+| Clients | Draft | Total tokens/s, end to end | First text per client | Accepted / proposed | Decode rounds |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Off | 41.35 (41.18–41.64) | 209 ms | — | 1,530 |
+| 1 | On | 53.16 (51.80–55.40) | 213 ms | 732 / 1,253 | 798 |
+| 2 | Off | 69.05 (65.93–70.00) | 433 ms | — | 3,060 |
+| 2 | On | 80.75 (77.76–85.53) | 438 ms | 1,343 / 1,883 | 1,717 |
+
+Rates show medians and full ranges over six groups per setting. First
+text is the median across requests. We summed [TensorFold’s per-request counters](https://github.com/ashhart/TensorFold/blob/83b5b7f186570f74066f31454b43f499d54a8628/zig/src/server/chat_generation.zig#L489-L495)
+over each setting. On every request, rounds plus accepted drafts accounted
+for all 255 tokens after the first. The two-client totals count overlapping
+rounds separately.
+
+With two clients the model accepted 71.3% of drafts, up from 58.4%,
+but checked 1.10 drafts per round instead of 1.57. That left
+**0.78 accepted tokens per round with two clients** and **0.92 with one**.
+
+**Keep the client count fixed when checking exact output.** We replayed the same
+18 prompts at both client counts. Switching drafting on preserved the exact
+text for **0/18** solo requests and **16/18** paired requests. Switching
+from one client to two preserved **0/18** replies with drafting off and
+**1/18** with it on. These checks show which replies changed. We didn’t
+grade the prose.
+
+<details>
+<summary>Reproduce the drafting comparison</summary>
+
+Export the [requests](../scripts/prompts.py) offline from the repository root.
+
+```sh
+python3 -I -B scripts/prompts.py --draft-pairs
+```
+
+Each line is a group. Send the bodies in `requests` to
+`/v1/chat/completions` together. Finish the group before reading the
+next line. Require 256 output tokens per request, zero cached and
+reasoning tokens, and overlapping text for two clients. Check that
+`tensorfold.drafts` matches the request and that `speculative.drafted`
+is positive only when drafting is on.
+
+- Skip the six `warmup` requests when scoring.
+- Time only the 36 `measure` requests. Divide 256 or 512 output tokens
+  by seconds from the first request start to the last stream finish.
+  Compare groups in pairs. The two groups in each pair have identical
+  inputs and opposite draft settings. Each setting goes first three
+  times per client count.
+- Use the 36 `cross` requests for output checks only. They swap solo and
+  paired prompts. Match them to `measure` by the full prompt including
+  its variation tag. Compare the concatenated text deltas byte for
+  byte, keeping whitespace intact.
+  We used temperature 0 and seed 1234 throughout.
+
+</details>
 
 ## Spark Model Bench
 
