@@ -134,6 +134,7 @@ with the same model and engine inputs.
   39.19 s for Quality 4K and 37.95 s for Quality 8K. Both had 106 variants.
   On Linux ARM64, two workers cut [Plus-Ten preparation](docs/checkpoints.md#prepare-a-plus-ten-copy-for-arcflash)
   from 26.26 to 16.85 ms for 45 synthetic 1 MiB shards in memory.
+  You can [compare saved 4K and 8K runs](docs/tuning.md#compare-two-profiles).
   We haven’t timed inference with these builds yet.
 - **Native.** [Packaging ds41-fast](docs/results.md#packaging-ds41-fast)
   took 5.87 s on a Spark, 115.02 s with upload and checks.

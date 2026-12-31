@@ -396,6 +396,32 @@ class Compare(unittest.TestCase):
             block.update(started_us=10 * i + 1, finished_us=10 * i + 9)
             self.save(i)
 
+    def test_arcflash_workspace_must_match_across_both_blocks_of_a_profile(self):
+        for i, width in enumerate((4096, 8064, 8064, 4096)):
+            for row in self.blocks[i]["samples"]:
+                row["workspace_rows"] = width
+        self.stamp()
+        self.assertEqual(spark.compare(self.paths)["b_faster_pairs"], 4)
+
+        for width in (4096, 8064.0, None):
+            with self.subTest(width=width):
+                for row in self.blocks[2]["samples"]:
+                    if width is None:
+                        del row["workspace_rows"]
+                    else:
+                        row["workspace_rows"] = width
+                self.save(2)
+                with self.assertRaisesRegex(ValueError, "workspace"):
+                    spark.compare(self.paths)
+
+    def test_rejects_consistently_unsupported_workspace(self):
+        for i in (1, 2):
+            for row in self.blocks[i]["samples"]:
+                row["workspace_rows"] = 8192
+            self.save(i)
+        with self.assertRaisesRegex(ValueError, "workspace"):
+            spark.compare(self.paths)
+
     def test_only_chronological_order_passes_with_identical_workspaces(self):
         for block in self.blocks:
             for row in block["samples"]:

@@ -61,8 +61,9 @@ Compare the files in run order. This runs offline without `local.toml`.
 
 A positive `b_reduction_percent` means B reached the first text sooner
 at the median. `b_faster_pairs` counts the seeds where B won. Ties count
-separately. The command checks the seed order, answer flags, paired input
-lengths and 4K workspace reports. You supply the profile labels.
+separately. The command checks the seed order, answer flags and paired
+input lengths. If any sample reports `workspace_rows`, all six samples
+for that profile must report the same size. You supply the profile labels.
 
 Use one controller for all four runs. It records each block’s start and
 finish in Unix microseconds. The comparison rejects overlapping blocks,
@@ -90,6 +91,13 @@ before each request and stop at the first nonempty text delta. Read to
 the end. Require the exact seal after trimming whitespace, a normal
 stop, 32,768–32,896 input tokens, zero cached tokens and no reasoning
 tokens. Check both ranks separately.
+
+To compare saved [ArcFlash Quality runs](#other-engines-on-two-sparks),
+check the workspace allocation on both ranks before recording
+`workspace_rows` in each sample. Use `4096` for 4K and
+[`8064` for 8K](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/a8d74737df4cdeff7cd7095ec65791cba918db50/scripts/config.sh).
+Discard a run if either rank falls back. The offline comparison checks
+the recorded values. It can't inspect the running engine.
 
 </details>
 

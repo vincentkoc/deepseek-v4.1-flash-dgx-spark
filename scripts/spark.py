@@ -539,8 +539,11 @@ def compare(paths):
     a, b = a0 + a1, b0 + b1
     for profile in (a, b):
         widths = [s["workspace_rows"] for s in profile if "workspace_rows" in s]
-        require(not widths or (len(widths) == len(profile) and all(type(n) is int and n == 4096 for n in widths)),
-                "workspace changed within one profile")
+        if widths:
+            # ArcFlash calls its 8,064-row preset 8K. Both blocks must agree.
+            require(len(widths) == len(profile) and widths[0] in (4096, 8064)
+                    and all(type(n) is int and n == widths[0] for n in widths),
+                    "expected the same workspace on all six samples of a profile (4096 or 8064 rows)")
     require([s["prompt_tokens"] for s in a] == [s["prompt_tokens"] for s in b], "input length mismatch")
     before, after = timing(a), timing(b)
     changes = [x["first_text_ms"] - y["first_text_ms"] for x, y in zip(a, b, strict=True)]
