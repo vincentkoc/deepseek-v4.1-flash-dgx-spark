@@ -126,7 +126,7 @@ with the same model and engine inputs.
   [Resuming a 40 MiB shard](docs/results.md#resuming-a-shard-on-the-follower)
   with 32 MiB saved took 62.79 ms instead of 119.47 ms in a local Linux ARM64
   receiver test. This excludes network time.
-- **ArcFlash.** We [built both versions](docs/results.md#compiling-on-a-separate-arm64-builder)
+- **ArcFlash.** We [built the 384- and 256-expert versions of 1.5.0](docs/results.md#compiling-on-a-separate-arm64-builder)
   in 28 min 11 s on a separate ARM64 machine, compiling the SM121 kernels
   once. [Packaging on a Spark](docs/results.md#packaging-arcflash-on-a-spark) took
   14.08 s for 384 experts, 313.22 s with upload and checks.
@@ -135,7 +135,8 @@ with the same model and engine inputs.
   On Linux ARM64, two workers cut [Plus-Ten preparation](docs/checkpoints.md#prepare-a-plus-ten-copy-for-arcflash)
   from 26.26 to 16.85 ms for 45 synthetic 1 MiB shards in memory.
   You can [compare saved 4K and 8K runs](docs/tuning.md#compare-two-profiles).
-  We haven’t timed inference with these builds yet.
+  For [ArcFlash 1.7.1](docs/tuning.md#arcflash-prefill), `PF_IX=1` needs
+  `STREAM_RB=2`. We checked the settings offline. Inference timings are pending.
 - **Native.** [Packaging ds41-fast](docs/results.md#packaging-ds41-fast)
   took 5.87 s on a Spark, 115.02 s with upload and checks.
   [Scale packing](docs/tuning.md#native-scale-packing) fell from 7.77 to

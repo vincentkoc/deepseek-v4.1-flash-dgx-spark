@@ -425,6 +425,39 @@ This message confirms the probe. Use traffic counters to measure bytes.
 
 </details>
 
+<a id="arcflash-prefill"></a>
+
+<details>
+<summary>Test prefill and NVMe read-ahead in ArcFlash 1.7.1</summary>
+
+Build [1.7.1](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/releases/tag/v1.7.1)
+separately from the 1.5.0 builds. Use the same Quality overrides,
+choose one prefill size and start with all four [runtime switches](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/scripts/config.sh#L1852-L1863)
+off. Change one at a time in `scripts/local.sh`. Replay the same uncached
+text prompts and compare time to first token, disk reads and exact answers.
+
+| Setting to try | What to check |
+| --- | --- |
+| [`PF_SEARCH_SPLIT=all`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0313-dsv41-prefill-row-split.patch#L507-L545) | Splits search rows between ranks on eligible blocks that have no existing owner. Keep `KV_SPLIT=0`. |
+| [`PF_ROUTER_SPLIT=1`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0313-dsv41-prefill-row-split.patch#L519-L539) | Splits routing for text batches of at least 128 rows. Both splits need two EXL3 ranks, replicated KV and `PF_TBO=0`. |
+| [`ENGRAM_BULK=16`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0314-dsv41-engram-bulk.patch#L57-L70) | Look for [`16 bulk readers`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0314-dsv41-engram-bulk.patch#L436-L445). Only nonurgent `io_uring` read-ahead above 512 disk extents uses them. Sixteen is the [upstream test value](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/scripts/test_v171_knobs.py#L44-L51). |
+| [`PF_IX=1`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0315-dsv41-prefill-ix.patch#L437-L441) | Enables a CUDA path for [eligible paged FP8 calls](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0315-dsv41-prefill-ix.patch#L364-L379) only with `STREAM_RB=2`. |
+
+**Give `PF_IX` its own baseline.** Quality defaults to
+[`STREAM_RB=4`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/scripts/config.sh#L415).
+Switching to 2 also drops [`STREAM_LAYOUT=4`](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/scripts/config.sh#L804-L814)
+from the kernel build settings. Prepare matching kernels with
+`STREAM_RB=2`, then compare `PF_IX=0` and `PF_IX=1` on that same build.
+The [CUDA availability message](https://github.com/wojo/ArcFlash-DSV41-1214-4M-2x-Spark/blob/aa0783b911d95de9c8e82933720779e7bf9b291f/zig/patches-upstream/0315-dsv41-prefill-ix.patch#L298-L302)
+alone cannot tell you which kernel ran.
+
+We checked all 16 on/off combinations at both 4,096 and 8,064 rows
+offline. At a fixed width and default `STREAM_RB`, only the requested
+runtime flags changed. Run `python3 -B scripts/test_v171_knobs.py` in a
+clean ArcFlash checkout to check upstream’s flag handling without a GPU.
+
+</details>
+
 <a id="native-server"></a>
 
 <details>
