@@ -66,7 +66,7 @@ Look for the Python function in `choices[0].message.content`.
 | Command | What it does |
 | --- | --- |
 | `./start.sh status` | Check both ranks, Engram reads and whether the API is idle. |
-| `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--repeat 6` for a median or [check run order and compare saved blocks offline](docs/tuning.md#compare-two-profiles). |
+| `./start.sh bench` | Check a 32K lookup on an idle pair. Add `--warmup --repeat 6` to time six lookups after warmup or [compare saved blocks offline](docs/tuning.md#compare-two-profiles). |
 | `./stop.sh` | Stop an idle pair, leader first. |
 | `./start.sh` | Start again after a stop or reboot. |
 | `./start.sh restart` | Restart both ranks without rebooting either host. |
@@ -150,8 +150,9 @@ with the same model and engine inputs.
   [Readiness checks](docs/setup.md#startup-checks) took two sessions for
   20 pending polls, down from 63. The warmup prompt and both final checks
   took two more, down from three. [Six lookups](docs/setup.md#benchmark-sessions)
-  used two sessions, down from 27. [Stopping an idle pair](docs/setup.md#stop-an-idle-pair)
-  took seven sessions, down from nine.
+  used two sessions, down from 27. Adding a 32K warmup now uses those
+  same two sessions, down from four with separate commands.
+  [Stopping an idle pair](docs/setup.md#stop-an-idle-pair) took seven sessions, down from nine.
   Sending only the files each command needs cut the compressed input by
   57% for preflight and 74% for status and the six lookups.
   The 32K check used one tokenizer call instead of two.

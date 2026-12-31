@@ -144,9 +144,19 @@ def warmup():
     print(json.dumps(status(True)))
 
 
-def benchmark(leader, offset, count):
-    require(type(leader) is bool and type(offset) is type(count) is int
-            and (offset, count) in ((0, 1), (0, 3), (3, 3), (0, 6)), "invalid benchmark block")
+def benchmark_indices(offset, count, warmup):
+    require(type(offset) is type(count) is int and type(warmup) is bool
+            and (offset, count) in ((0, 1), (0, 3), (3, 3), (0, 6))
+            and not (warmup and count == 1), "invalid benchmark block")
+    # None selects the quick lookup. It must never displace a fixed seed.
+    if count == 1:
+        return [None]
+    return ([None] if warmup else []) + list(range(offset, offset + count))
+
+
+def benchmark(leader, offset, count, warmup=False):
+    require(type(leader) is bool, "invalid benchmark rank")
+    indices = benchmark_indices(offset, count, warmup)
     if leader:
         from client import bench, health
 
@@ -154,10 +164,10 @@ def benchmark(leader, offset, count):
         raise TimeoutError("benchmark request timed out")
 
     channel = sys.stdin.buffer
-    for step in range(count + 1):
+    for step in range(len(indices) + 1):
         unit = status(True)
         print(json.dumps([step, unit, health() if leader and unit else None]), flush=True)
-        if step == count:
+        if step == len(indices):
             return
         # EOF or a missing acknowledgement must never trigger another prompt.
         require(select.select([channel], [], [], 240)[0] and channel.read(1) == b"?",
@@ -166,7 +176,7 @@ def benchmark(leader, offset, count):
             previous = signal.signal(signal.SIGALRM, expire)
             signal.alarm(145)
             try:
-                sample = bench(None if count == 1 else offset + step)
+                sample = bench(indices[step])
             finally:
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, previous)

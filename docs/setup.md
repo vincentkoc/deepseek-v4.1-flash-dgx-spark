@@ -306,6 +306,18 @@ and [current controller](../scripts/spark.py) returned the same results.
 | 3 | 8 | 4 | 15 | 2 |
 | 6 | 14 | 7 | 27 | 2 |
 
+To warm up and measure on the same two connections, run
+`./start.sh bench --warmup --repeat 6`. The checks after warmup also
+serve as the checks before the first scored lookup. The final JSON
+reports the warmup separately.
+
+In six alternating local comparisons with simulated services, the
+[two separate commands](https://github.com/vincentkoc/deepseek-v4.1-flash-dgx-spark/blob/ad06be12f8c80de0c806540459f7f09935e89a75/scripts/spark.py#L447-L495)
+started four sessions each time. The combined command started two.
+All seven request bodies and six scored replies matched in every
+comparison, with no errors. Both ranks passed eight checks each in
+the combined run, including the check after the last lookup.
+
 The benchmark still times each request on the leader. SSH setup is
 outside the measured time to first text.
 

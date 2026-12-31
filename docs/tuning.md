@@ -21,23 +21,26 @@ matching kernels.
 ```sh
 ./prepare.sh --prefill-4k
 ./start.sh
-./start.sh bench
+./start.sh bench --warmup --repeat 6
 ```
 
 A short startup request can leave the 4K workspace pending. The
 benchmark checks that both GPUs allocated it and reports `workspace_rows`
 when both succeed.
 
-After warmup, run `./start.sh bench --repeat 6` for six different 32K
-manifests in a fixed order. The final JSON includes every sample and the
-minimum, median and maximum time to first text in milliseconds. A wrong
-answer, cache hit, busy pair or failed rank check cancels the series.
+The command sends one 32K warmup, checks both ranks, then runs six
+different 32K manifests in a fixed order. The final JSON keeps `warmup`
+separate from `samples`. Only the six samples count toward the minimum,
+median and maximum time to first text in milliseconds. Skip `--warmup`
+if the pair is already warm. A wrong answer, cache hit, busy pair or
+failed rank check cancels the series.
 
 ### Compare two profiles
 
 Run the first three lookups on A then B. Reverse the order for the last
-three so each profile goes first once. Use an idle pair, keep the clocks
-and model fixed and warm up with `./start.sh bench` after each start.
+three so each profile goes first once. Use an idle pair and keep the clocks
+and model fixed. The commands below warm up each new start. Step 3
+continues on the same running pair.
 
 Save each successful run in its own file. The status lines include
 hostnames, so keep the files in a private directory on the controller.
@@ -48,10 +51,10 @@ WORK=$(mktemp -d "$HOME/spark-bench.XXXXXXXX")
 
 | Step | Profile | Command | Seeds |
 | --- | --- | --- | --- |
-| 1 | A | `./start.sh bench --block 0 > "$WORK/a0"` | 11, 19, 23 |
-| 2 | B | `./start.sh bench --block 0 > "$WORK/b0"` | 11, 19, 23 |
+| 1 | A | `./start.sh bench --warmup --block 0 > "$WORK/a0"` | 11, 19, 23 |
+| 2 | B | `./start.sh bench --warmup --block 0 > "$WORK/b0"` | 11, 19, 23 |
 | 3 | B, still running | `./start.sh bench --block 1 > "$WORK/b1"` | 31, 37, 47 |
-| 4 | A, restored | `./start.sh bench --block 1 > "$WORK/a1"` | 31, 37, 47 |
+| 4 | A, restored | `./start.sh bench --warmup --block 1 > "$WORK/a1"` | 31, 37, 47 |
 
 Compare the files in run order. This runs offline without `local.toml`.
 
