@@ -644,7 +644,7 @@ class TwoSparks(unittest.TestCase):
                     import signal
                     signal.raise_signal(signal.SIGALRM)
                 if i is None:
-                    return dict(correct=True)
+                    return dict(correct=fault != "wrong-warmup", first_text_ms=900)
                 seed = 0 if fault == "seed" else client.LOOKUPS[i][0]
                 return dict(correct=True, first_text_ms=(30, 10, 20, 40, 50, 60)[i], seed=seed)
             client.bench, client.health = bench, health
@@ -800,7 +800,7 @@ class TwoSparks(unittest.TestCase):
                 with mock.patch.object(sys, "argv", ["spark.py", "start", "bench", *options]):
                     spark.main()
             result = json.loads(log.getvalue().splitlines()[-1])
-            self.assert_series(len(result["samples"]))
+            self.assert_series(len(result["samples"]) + int("--warmup" in options))
             return result
 
         first = run("--block", "0")
@@ -811,7 +811,47 @@ class TwoSparks(unittest.TestCase):
         self.assertEqual(first["samples"], repeated["samples"])
         self.assertEqual(first["first_text_ms"], repeated["first_text_ms"])
         self.assertEqual(last["first_text_ms"], dict(min=40, median=50, max=60))
-        self.assertEqual(first["samples"] + last["samples"], run("--repeat", "6")["samples"])
+        full = run("--repeat", "6")
+        self.assertEqual(first["samples"] + last["samples"], full["samples"])
+        for expected, options in ((first, ["--block", "0"]), (last, ["--block", "1"]), (full, ["--repeat", "6"])):
+            warmed = run("--warmup", *options)
+            self.assertNotIn("warmup", expected)
+            self.assertEqual(warmed["warmup"], dict(correct=True, first_text_ms=900))
+            self.assertEqual(warmed["samples"], expected["samples"])
+            self.assertEqual(warmed["first_text_ms"], expected["first_text_ms"])
+
+    def test_warmup_requires_a_live_series_before_reading_settings(self):
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        for args in (["bench"], ["status"], ["restart", "--repeat", "6"], ["bench", "--compare", "a", "b", "c", "d"]):
+            argv = ["spark.py", "start", *args, "--warmup"]
+            with mock.patch.object(sys, "argv", argv), mock.patch("spark.settings") as settings:
+                with contextlib.redirect_stderr(io.StringIO()) as log, self.assertRaises(SystemExit) as error:
+                    spark.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("--warmup", log.getvalue())
+            settings.assert_not_called()
+
+    def test_warmup_rechecks_both_ranks_before_releasing_seeded_lookups(self):
+        spark.prepare(HOSTS, "", False, prefill_4k=True)
+        spark.start(HOSTS, "")
+        self.units[0]["prefill"] = "4k"
+        for rank, fault, reason in ((0, "wrong-warmup", "incorrect"), (1, "changed", "replaced"),
+                                    (1, None, "spark-b has no 4K workspace")):
+            self.faults = {HOSTS[rank]: fault}
+            with self.subTest(fault=fault), contextlib.redirect_stdout(io.StringIO()) as log:
+                with self.assertRaisesRegex(ValueError, reason):
+                    spark.status(HOSTS, True, 3, warmup=True)
+                self.assertNotIn("first_text_ms", log.getvalue())
+                self.assertEqual((spark.STATE / "spark-a.checks").read_text().splitlines().count("lookup"), 1)
+        self.units[1]["prefill"] = "4k"
+        self.watch.reset_mock()
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            spark.status(HOSTS, True, 3, warmup=True)
+        result = json.loads(log.getvalue().splitlines()[-1])
+        self.assertEqual(result["warmup"]["workspace_rows"], 4096)
+        self.assertEqual([s["workspace_rows"] for s in result["samples"]], [4096] * 3)
+        self.assert_series(4)
 
     def test_block_options_fail_before_settings(self):
         previous = os.umask(0o077)
@@ -864,6 +904,9 @@ class TwoSparks(unittest.TestCase):
         self.watch.assert_not_called()
 
     def test_benchmark_requires_an_exact_block_and_explicit_request(self):
+        for count, warmup in ((1, True), (3, 1), (6, "false")):
+            with self.assertRaisesRegex(ValueError, "block"):
+                node.benchmark(True, 0, count, warmup)
         for offset, count in ((0, True), (False, 3), (1, 3), (0, 7), (3, 6)):
             with self.assertRaisesRegex(ValueError, "block"):
                 node.benchmark(True, offset, count)

@@ -27,6 +27,7 @@ import rank_key
 import rank_unit
 import transfer
 from client import LOOKUPS
+from node import benchmark_indices
 from release import private, require
 from transport import ssh_command
 
@@ -444,7 +445,7 @@ def rank_summary(hosts, activation, units):
     return verified, lines
 
 
-def status(hosts, bench, repeat=1, *, offset=0):
+def status(hosts, bench, repeat=1, *, offset=0, warmup=False):
     activation = load("active.json", hosts)
     if not bench:
         with channels(hosts, "snapshot", seconds=120) as ranks:
@@ -459,23 +460,27 @@ def status(hosts, bench, repeat=1, *, offset=0):
 
     require(activation and len(activation["units"]) == len(hosts) and all(activation["units"]),
             "need both recorded service identities before benchmarking")
+    indices = benchmark_indices(offset, repeat, warmup)
     samples = []
     started_us = time.time_ns() // 1000
-    with channels(hosts, "bench", [(True, offset, repeat), (False, offset, repeat)]) as ranks:
+    args = [(leader, offset, repeat, warmup) for leader in (True, False)]
+    with channels(hosts, "bench", args) as ranks:
         units, health = reports(ranks, 0, activation)
         verified, lines = rank_summary(hosts, activation, units)
         print(*lines, sep="\n")
         require(verified and health["ready"] and health["idle"], "need an idle, verified pair")
         print("API ready")
-        for index in range(repeat):
+        for index, lookup in enumerate(indices):
             # One lookup per acknowledgement. Sample the follower only after
             # the response, so its journal also covers this request.
             advance(ranks[0])
             step, sample = read_report(ranks[0])
             require(type(step) is int and step == index and isinstance(sample, dict)
                     and sample.get("correct") is True, "incorrect 32K response")
-            if repeat > 1:
-                require(type(sample.get("seed")) is int and sample["seed"] == LOOKUPS[offset + index][0],
+            if lookup is None:
+                require("seed" not in sample, "unexpected seed on quick lookup")
+            else:
+                require(type(sample.get("seed")) is int and sample["seed"] == LOOKUPS[lookup][0],
                         "wrong benchmark seed")
             advance(ranks[1])
             units, health = reports(ranks, index + 1, activation)
@@ -491,8 +496,10 @@ def status(hosts, bench, repeat=1, *, offset=0):
     else:
         finished_us = time.time_ns() // 1000
         require(0 < started_us < finished_us, "controller clock moved backwards during benchmark")
-        print(json.dumps({"samples": samples, "first_text_ms": timing(samples),
-                          "started_us": started_us, "finished_us": finished_us}))
+        result = {"started_us": started_us, "finished_us": finished_us}
+        if warmup:
+            result["warmup"] = samples.pop(0)
+        print(json.dumps(dict(result, samples=samples, first_text_ms=timing(samples))))
 
 
 def timing(samples):
@@ -572,9 +579,13 @@ def main():
                         help="bench only, run the first (0) or last (1) three lookups from the six-prompt series")
     series.add_argument("--compare", nargs=4, type=Path, metavar=("A0", "B0", "B1", "A1"),
                         help="bench only, compare four saved blocks offline in run order")
+    launch.add_argument("--warmup", action="store_true",
+                        help="run one unscored 32K lookup before --repeat or --block on the same connections")
     commands.add_parser("stop", prog="./stop.sh", description="Stop an idle pair, leader first.")
     args = parser.parse_args()
     if args.action == "start":
+        if args.warmup and (args.mode != "bench" or (args.repeat is None and args.block is None)):
+            launch.error("--warmup requires bench with --repeat or --block")
         if args.mode != "bench" and (args.repeat or args.block is not None or args.compare):
             launch.error("--repeat, --block and --compare require bench")
         if args.compare:
@@ -596,10 +607,8 @@ def main():
         elif args.action == "stop":
             stop(hosts)
         elif args.mode in ("status", "bench"):
-            if args.block is None:
-                status(hosts, args.mode == "bench", args.repeat or 1)
-            else:
-                status(hosts, True, 3, offset=3 * args.block)
+            count = 3 if args.block is not None else args.repeat or 1
+            status(hosts, args.mode == "bench", count, offset=3 * (args.block or 0), warmup=args.warmup)
         else:
             if args.mode == "restart":
                 stop(hosts)
