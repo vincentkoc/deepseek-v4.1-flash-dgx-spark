@@ -147,6 +147,75 @@ health and tool checks to the caller.
 
 </details>
 
+### Mia v1.7.2
+
+For two people sharing the pair, test `PREFILL_FAST=1` with
+`PREFILL_PIECES=1` first. This lets a short request run during a long
+prefill. [Mia measured](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/CHANGELOG.md#L3-L19)
+4,121 tokens/s on a cold 32K prompt and 4,389 with pieces off.
+Her run used two rails and the DERISKED checkpoint. We checked settings
+offline on Linux ARM64. We haven't timed this version on our pair.
+
+<details>
+<summary>Match our two slots in Mia’s launcher</summary>
+
+Use a separate [v1.7.2 checkout](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/README.md).
+In its `scripts/local.sh`, keep the worker and model paths and use
+these settings. Clear any exported overrides first. Our launcher uses
+[134 pinned patches](../scripts/sources.py) and ignores these settings.
+Mia added 63 patches, including [changes to kernel planning](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/zig/patches-upstream/0171-dsv41-0171-prune-Layer-39-CED-decoder-replay-and-enu.patch#L13-L36).
+
+```sh
+HOST=127.0.0.1 NCCL_RAILS=1 DERISKED=0
+PARALLEL=2 CONTEXT=131072 POOL_TOKENS=262144 MAX_TOKENS=16384
+VISION=0 SESSIONS=0 SESSION_DISK=0 DRAFTS=1 EXPERT_TOPP=''
+KV_SPLIT=0 PF_4K=0 GM_GU2=0
+PREFILL_FAST=1 PREFILL_PIECES=1
+```
+
+Compare `PREFILL_FAST=0` and `1` on this same build using the
+[six fresh lookups](#compare-two-profiles). In a separate run, time a
+short request during a long prefill. Level 1 splits rows across both
+GPUs and adds 16 Engram reader threads per rank. Level 2 also
+[rounds expert outputs and prunes experts during prefill](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/scripts/config.sh#L659-L667),
+even with `EXPERT_TOPP=''`.
+
+Leave `KV_SPLIT=0`. The shell accepts `1` but the
+[planner rejects split KV](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/zig/patches-upstream/0200-dsv41-0200-prefill-split-pairs-kernels.patch#L2918-L2921).
+The [4K preset and async Engram workers](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/scripts/config.sh#L434-L456)
+also conflict with fast prefill. Keep the default FP8 KV for this test.
+An [FP4 KV run on a 2.53 bpw pack](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/issues/395)
+passed short prompts and crashed on longer ones.
+
+</details>
+
+<details>
+<summary>Which DSpark changes can two slots use?</summary>
+
+The [distributed top-k draft path](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/zig/patches-upstream/0169-dsv41-0169-exact-distributed-top_k-draft-fast-path-a.patch#L645-L657)
+requires every active row to sample with `top_k` from 1 to 64.
+The greedy lookups won't exercise it. From our repository root, export
+a separate [drafting comparison](results.md#speculative-decoding) with
+the same sampling settings for both draft modes.
+
+```sh
+python3 -I -B scripts/prompts.py --draft-pairs |
+  jq -c '.requests[] |= (.temperature = 1 | .top_k = 20)'
+```
+
+Compare drafting on and off within each build. To isolate the effect
+of the upgrade, compare the two builds with drafting on and fast
+prefill off. Track accepted drafts per round and time to first text.
+
+Skip `DS_COMPACT_ADAPT=1` with two slots. Its [adaptive choice](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-2x-DGX-Sparks/blob/308cad0fea33d3fddb29c8f4a483b84fa8ae1882/zig/patches-upstream/0174-dsv41-0174-adaptive-code-j3-dspark-and-r13-15-calib.patch#L68-L71)
+needs at least three active slots and a sampled request.
+
+[Single-Spark v2.0.0](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark/blob/126bd562b63e1f36eb77335e8a48c2bf59fee9c7/README.md)
+uses a different 1.55 bpw quantization. Its [level 1](https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark/blob/126bd562b63e1f36eb77335e8a48c2bf59fee9c7/scripts/config.sh)
+enables the index kernel alone. It also defaults to `EXPERT_TOPP=0.85`.
+
+</details>
+
 ## Two questions about one document
 
 If one caller needs both answers now, send the document once. Our

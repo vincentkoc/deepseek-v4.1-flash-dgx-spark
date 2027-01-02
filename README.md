@@ -87,6 +87,10 @@ full routing and DSpark, thinking off. We timed prose from first to last
 text. We used our own launcher and tested the portable controller separately
 with the same model and engine inputs.
 
+For [Mia’s v1.7.2](docs/tuning.md#mia-v172), start with `PREFILL_FAST=1`
+on 2K. It conflicts with the 4K profile above. We checked the new
+settings offline and still use the pinned version for both rows.
+
 - **Code with reasoning.** On [five Go prompts from Protocol 5](docs/results.md#spark-model-bench),
   4K prefill and low effort reached a median 78.06 tokens/s including reasoning.
   Median wait was 0.39 s for the first token and 46.85 s for visible code.
